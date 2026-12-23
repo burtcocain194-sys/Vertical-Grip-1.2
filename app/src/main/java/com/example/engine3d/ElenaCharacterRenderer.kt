@@ -134,12 +134,13 @@ internal class ElenaCharacterRenderer {
         footTargetOverrideL: Vec3? = null,
         footTargetOverrideR: Vec3? = null,
         wallZFn: ((Float, Float) -> Float)? = null,
-        groundYFn: ((Float, Float) -> Float)? = null
+        groundYFn: ((Float, Float) -> Float)? = null,
+        directLiveMode: Boolean = false
     ) {
         val u = su ?: return
         if (!ready) return
 
-        val posture = if (enableSmoothing) smoothPosture(targetPosture, elapsedSec) else targetPosture
+        val posture = if (enableSmoothing && !directLiveMode) smoothPosture(targetPosture, elapsedSec) else targetPosture
         val hs = heightScale.coerceIn(0.75f, 1.15f)
 
         // Enforce strict wall orientation: when climbing wall is at -Z, front (+Z bind) maps to -Z!
@@ -155,7 +156,7 @@ internal class ElenaCharacterRenderer {
         val footR = footTargetOverrideR ?: posture.footR
 
         // Compute all 16 orthonormal rigid skinning matrices (STRICT fixed bone lengths, ZERO stretch!)
-        computeSkinningMatrices(posture, desiredFwd, hs, elapsedSec, handL, handR, footL, footR, wallZFn, groundYFn)
+        computeSkinningMatrices(posture, desiredFwd, hs, elapsedSec, handL, handR, footL, footR, wallZFn, groundYFn, directLiveMode)
 
         // --- Elena Pro-Alpin Material Palette ---
         val skinR = 0.86f; val skinG = 0.69f; val skinB = 0.56f          // warm sunlit skin
@@ -303,7 +304,8 @@ internal class ElenaCharacterRenderer {
         targetFootL: Vec3,
         targetFootR: Vec3,
         wallZFn: ((Float, Float) -> Float)? = null,
-        groundYFn: ((Float, Float) -> Float)? = null
+        groundYFn: ((Float, Float) -> Float)? = null,
+        directLiveMode: Boolean = false
     ) {
         val spineUp = norm(posture.spineDir)
         var torsoFwd = desiredFwd - spineUp * dot(desiredFwd, spineUp)
@@ -332,20 +334,37 @@ internal class ElenaCharacterRenderer {
         } else targetFootR
 
         var pelvisPos = posture.pelvis
-        val pelvisGround = groundYFn?.invoke(pelvisPos.x, pelvisPos.z)
-        if (pelvisGround != null && pelvisPos.y < pelvisGround + 0.44f * hs) {
-            pelvisPos = Vec3(pelvisPos.x, pelvisGround + 0.44f * hs, pelvisPos.z)
+        if (!directLiveMode) {
+            val pelvisGround = groundYFn?.invoke(pelvisPos.x, pelvisPos.z)
+            if (pelvisGround != null && pelvisPos.y < pelvisGround + 0.44f * hs) {
+                pelvisPos = Vec3(pelvisPos.x, pelvisGround + 0.44f * hs, pelvisPos.z)
+            }
         }
 
-        val elbowPoleL = norm(torsoFwd * -0.78f + torsoLeft * 0.62f + Vec3(0f, -0.35f, 0f))
-        val elbowPoleR = norm(torsoFwd * -0.78f - torsoLeft * 0.62f + Vec3(0f, -0.35f, 0f))
+        val elbowPoleBaseL = norm(torsoFwd * -0.78f + torsoLeft * 0.62f + Vec3(0f, -0.35f, 0f))
+        val elbowPoleBaseR = norm(torsoFwd * -0.78f - torsoLeft * 0.62f + Vec3(0f, -0.35f, 0f))
 
         // Open-hip climbing knee poles: flare knees naturally sideways (+L/-R) instead of stabbing straight into -Z rock!
         val kneeOut = 0.56f + posture.slabFactor * 0.16f + posture.overhangFactor * 0.22f
         val kneePoleBaseL = norm(torsoFwd * 0.42f + torsoLeft * kneeOut + Vec3(0f, 0.14f, 0f))
         val kneePoleBaseR = norm(torsoFwd * 0.42f - torsoLeft * kneeOut + Vec3(0f, 0.14f, 0f))
 
-        fun solveSkeleton(pPos: Vec3, kPoleL: Vec3, kPoleR: Vec3): SkeletonSolve {
+        fun wristTargetForGrip(shoulder: Vec3, gripTarget: Vec3): Vec3 {
+            if (!directLiveMode) return gripTarget
+            val diff = gripTarget - shoulder
+            val dist = diff.length()
+            if (dist <= 0.14f * hs) return gripTarget
+            val pullBack = ((dist - 0.14f * hs) * 0.28f).coerceAtMost(0.042f * hs)
+            return gripTarget - diff * (pullBack / dist)
+        }
+
+        fun solveSkeleton(
+            pPos: Vec3,
+            kPoleL: Vec3,
+            kPoleR: Vec3,
+            ePoleL: Vec3 = elbowPoleBaseL,
+            ePoleR: Vec3 = elbowPoleBaseR
+        ): SkeletonSolve {
             val sp = pPos + spineUp * spineLen
             val nk = sp + spineUp * neckLen
             val hd = nk + spineUp * headLen
@@ -353,8 +372,8 @@ internal class ElenaCharacterRenderer {
             val sR = sp - torsoLeft * (ElenaSkinnedModel.SHOULDER_X * hs) + spineUp * ((ElenaSkinnedModel.SHOULDER_Y - ElenaSkinnedModel.SPINE_Y) * hs)
             val hL = pPos + torsoLeft * (ElenaSkinnedModel.HIP_X * hs) + spineUp * ((ElenaSkinnedModel.HIP_Y - ElenaSkinnedModel.PELVIS_Y) * hs)
             val hR = pPos - torsoLeft * (ElenaSkinnedModel.HIP_X * hs) + spineUp * ((ElenaSkinnedModel.HIP_Y - ElenaSkinnedModel.PELVIS_Y) * hs)
-            val (eL, wL) = solveFixedTwoBone(sL, targetHandL, upperArmLen, forearmLen, elbowPoleL)
-            val (eR, wR) = solveFixedTwoBone(sR, targetHandR, upperArmLen, forearmLen, elbowPoleR)
+            val (eL, wL) = solveFixedTwoBone(sL, wristTargetForGrip(sL, targetHandL), upperArmLen, forearmLen, ePoleL)
+            val (eR, wR) = solveFixedTwoBone(sR, wristTargetForGrip(sR, targetHandR), upperArmLen, forearmLen, ePoleR)
             val (kL, aL) = solveFixedTwoBone(hL, safeFootL, thighLen, calfLen, kPoleL)
             val (kR, aR) = solveFixedTwoBone(hR, safeFootR, thighLen, calfLen, kPoleR)
             return SkeletonSolve(pPos, sp, nk, hd, sL, sR, eL, eR, wL, wR, hL, hR, kL, kR, aL, aR)
@@ -362,12 +381,14 @@ internal class ElenaCharacterRenderer {
 
         var sk = solveSkeleton(pelvisPos, kneePoleBaseL, kneePoleBaseR)
 
-        // Solid-body rock-wall push-out pass: push torso & limbs out cleanly so ZERO body parts vanish into limestone!
+        // Solid-body rock-wall push-out pass: push limbs cleanly out of limestone!
+        // In directLiveMode, never shift pelvisPos away from the physics engine — only flare poles outward!
         if (wallZFn != null) {
             fun clearance(p: Vec3, margin: Float): Float = (wallZFn(p.x, p.y) + margin * hs) - p.z
-            // First try flaring knees sideways away from rock bulges (natural climber frog-turn!)
             var kPoleL = kneePoleBaseL
             var kPoleR = kneePoleBaseR
+            var ePoleL = elbowPoleBaseL
+            var ePoleR = elbowPoleBaseR
             val kPenL = clearance(sk.knL, 0.088f)
             val kPenR = clearance(sk.knR, 0.088f)
             if (kPenL > 0.004f) {
@@ -378,29 +399,45 @@ internal class ElenaCharacterRenderer {
                 val flare = (kPenR * 4.5f).coerceIn(0.25f, 1.35f)
                 kPoleR = norm(torsoFwd * (0.20f - flare * 0.45f) - torsoLeft * (kneeOut + flare) + Vec3(0f, 0.22f, 0f))
             }
-            if (kPenL > 0.004f || kPenR > 0.004f) {
-                sk = solveSkeleton(pelvisPos, kPoleL, kPoleR)
-            }
+            if (directLiveMode) {
+                val ePenL = clearance(sk.elL, 0.072f)
+                val ePenR = clearance(sk.elR, 0.072f)
+                if (ePenL > 0.004f) {
+                    val flare = (ePenL * 5.0f).coerceIn(0.25f, 1.5f)
+                    ePoleL = norm(elbowPoleBaseL + torsoFwd * (-flare))
+                }
+                if (ePenR > 0.004f) {
+                    val flare = (ePenR * 5.0f).coerceIn(0.25f, 1.5f)
+                    ePoleR = norm(elbowPoleBaseR + torsoFwd * (-flare))
+                }
+                if (kPenL > 0.004f || kPenR > 0.004f || ePenL > 0.004f || ePenR > 0.004f) {
+                    sk = solveSkeleton(pelvisPos, kPoleL, kPoleR, ePoleL, ePoleR)
+                }
+            } else {
+                if (kPenL > 0.004f || kPenR > 0.004f) {
+                    sk = solveSkeleton(pelvisPos, kPoleL, kPoleR)
+                }
 
-            // Second pass: push pelvis/torso out if chest, pelvis, head, knees, or elbows still touch rock
-            val pushZ = maxOf(
-                0f,
-                clearance(sk.pelvis, 0.23f),
-                clearance(sk.spine, 0.22f),
-                clearance(sk.head, 0.16f),
-                clearance(sk.knL, 0.085f),
-                clearance(sk.knR, 0.085f),
-                clearance(sk.elL, 0.075f),
-                clearance(sk.elR, 0.075f)
-            )
-            if (pushZ > 0.002f) {
-                pelvisPos = Vec3(pelvisPos.x, pelvisPos.y, pelvisPos.z + pushZ)
-                sk = solveSkeleton(pelvisPos, kPoleL, kPoleR)
+                // Second pass (Look-Dev / solver mode): push pelvis/torso out if still touching rock
+                val pushZ = maxOf(
+                    0f,
+                    clearance(sk.pelvis, 0.23f),
+                    clearance(sk.spine, 0.22f),
+                    clearance(sk.head, 0.16f),
+                    clearance(sk.knL, 0.085f),
+                    clearance(sk.knR, 0.085f),
+                    clearance(sk.elL, 0.075f),
+                    clearance(sk.elR, 0.075f)
+                )
+                if (pushZ > 0.002f) {
+                    pelvisPos = Vec3(pelvisPos.x, pelvisPos.y, pelvisPos.z + pushZ)
+                    sk = solveSkeleton(pelvisPos, kPoleL, kPoleR)
+                }
             }
         }
 
         // Solid-body ground check on solved knees & ankles so knees never pierce cobblestones while crouched
-        if (groundYFn != null) {
+        if (groundYFn != null && !directLiveMode) {
             val gKnL = groundYFn(sk.knL.x, sk.knL.z) + 0.095f * hs
             val gKnR = groundYFn(sk.knR.x, sk.knR.z) + 0.095f * hs
             val kneeLift = maxOf(0f, gKnL - sk.knL.y, gKnR - sk.knR.y)

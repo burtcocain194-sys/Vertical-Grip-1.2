@@ -1932,8 +1932,8 @@ class ClimbingGLRenderer(
     /**
      * Renders **Elena (22 J., Pro-Alpin)** using her continuous 16-bone GPU-skinned body,
      * watertight fixed high-ponytail hood (NO physics!), strict wall-facing orientation (-Z),
-     * real ground height contact (`BalazucSceneryHelper.groundHeight`), free unattached limbs
-     * that do NOT stick to the wall unless placed/gripped, and skill-coupled CoM posture.
+     * and **1:1 identical physics & control response** to [renderClimberHuman3D] (direct `snap.pelvis`,
+     * `snap.chest`, rock-envelope Z clearance, and snappy 85 Hz limb tip tracking).
      */
     private fun renderElenaNextGen(
         field: RockSurfaceField,
@@ -1941,165 +1941,256 @@ class ClimbingGLRenderer(
         visual: CharacterVisualProfile?
     ) {
         val hs = (visual?.heightScale ?: 0.97f).coerceIn(0.75f, 1.15f)
-        fun wZ(x: Float, y: Float): Float = wallSurfaceZ(field, snap.environmentTheme, x, y)
+        fun wallZ(x: Float, y: Float): Float = wallSurfaceZ(field, snap.environmentTheme, x, y)
+        fun safeWallZ(x: Float, y: Float, clearance: Float): Float = wallZ(x, y) + clearance
         val isBalazuc = snap.route.cragId == BalazucGeometry.CRAG_ID
 
-        // Compute full rock-wall envelope clearance matching renderClimberHuman3D so Elena never clips
-        val basePx = snap.pelvis.x
-        val basePy = snap.pelvis.y
+        val isLowering = snap.phase == ClimbPhase.LOWERING
+        val jumpArcZ = if (isLowering) 0.18f else 0f
+
+        val basePelvisX = snap.pelvis.x
+        val basePelvisY = snap.pelvis.y
+        val baseChestX = snap.chest.x
+        val baseChestY = snap.chest.y
+
+        val hangSwing = if (isLowering || snap.isHangingFromRope || snap.phase == ClimbPhase.FALLING || snap.phase == ClimbPhase.CAUGHT_ON_ROPE) {
+            snap.wallSwingOffset * 0.72f
+        } else 0f
+        val feetOnGround = snap.limbs.values.count { !it.type.isHand && it.attachedHoldId == "ground" }
+        val hipSag = if (snap.isStandingOnGround) 0f else (1f - snap.coreTension) * 0.05f + hangSwing
+        val chestSag = if (snap.isStandingOnGround) 0f else (1f - snap.coreTension) * 0.025f + hangSwing
+
+        // Identical rock-wall envelope clearance to renderClimberHuman3D
+        val midTorsoX = (basePelvisX + baseChestX) * 0.5f
+        val midTorsoY = (basePelvisY + baseChestY) * 0.5f
         val footZoneWall = maxOf(
-            wZ(basePx, 0.18f),
-            wZ(basePx - 0.22f, 0.20f),
-            wZ(basePx + 0.22f, 0.20f),
-            wZ(basePx, 0.48f)
+            wallZ(basePelvisX, 0.18f),
+            wallZ(basePelvisX - 0.22f, 0.20f),
+            wallZ(basePelvisX + 0.22f, 0.20f),
+            wallZ(basePelvisX, 0.48f)
         )
-        val torsoWall = maxOf(
-            wZ(basePx, basePy),
-            wZ(basePx - 0.18f, basePy),
-            wZ(basePx + 0.18f, basePy),
-            wZ(snap.chest.x, snap.chest.y)
+        val pelvisWall = maxOf(
+            wallZ(basePelvisX, basePelvisY),
+            wallZ(basePelvisX - 0.18f, basePelvisY),
+            wallZ(basePelvisX + 0.18f, basePelvisY),
+            wallZ(basePelvisX, basePelvisY - 0.12f)
         )
-        val headProbeY = (snap.chest.y + 0.36f * hs).coerceAtLeast(1.45f)
-        val headWall = maxOf(
-            wZ(snap.chest.x, headProbeY),
-            wZ(snap.chest.x - 0.16f, headProbeY),
-            wZ(snap.chest.x + 0.16f, headProbeY)
+        val chestWall = maxOf(
+            wallZ(baseChestX, baseChestY),
+            wallZ(baseChestX - 0.20f, baseChestY),
+            wallZ(baseChestX + 0.20f, baseChestY),
+            wallZ(baseChestX, baseChestY + 0.12f)
         )
+        val midWall = maxOf(
+            wallZ(midTorsoX, midTorsoY),
+            wallZ(midTorsoX - 0.18f, midTorsoY),
+            wallZ(midTorsoX + 0.18f, midTorsoY)
+        )
+        val standingHeadProbeY = (baseChestY + 0.36f * hs).coerceAtLeast(1.45f)
+        val standingHeadWall = maxOf(
+            wallZ(baseChestX, standingHeadProbeY),
+            wallZ(baseChestX - 0.16f, standingHeadProbeY),
+            wallZ(baseChestX + 0.16f, standingHeadProbeY),
+            wallZ(baseChestX, standingHeadProbeY + 0.16f)
+        )
+        val torsoEnvelopeZ = maxOf(pelvisWall, chestWall, midWall)
         val groundPlaneZ = maxOf(
             footZoneWall + 0.62f,
-            torsoWall + 0.56f,
-            headWall + 0.52f
+            torsoEnvelopeZ + 0.56f,
+            standingHeadWall + 0.52f
         )
-        val groundY = if (isBalazuc) BalazucSceneryHelper.groundHeight(basePx, groundPlaneZ) + 0.03f else 0f
 
-        fun isGrippedOnRock(type: LimbType): Boolean {
-            val ls = snap.limbs[type] ?: return false
-            return ls.isAttached && ls.attachedHoldId != "ground"
+        // Subtle slab/overhang chest lean derived strictly from ATTACHED holds (never moves X/Y or drags from cursor!)
+        val attachedHandsZ = listOfNotNull(
+            snap.limbs[LimbType.LEFT_HAND]?.takeIf { it.isAttached }?.position?.let { wallZ(it.x, it.y) },
+            snap.limbs[LimbType.RIGHT_HAND]?.takeIf { it.isAttached }?.position?.let { wallZ(it.x, it.y) }
+        )
+        val attachedFeetZ = listOfNotNull(
+            snap.limbs[LimbType.LEFT_FOOT]?.takeIf { it.isAttached && it.attachedHoldId != "ground" }?.position?.let { wallZ(it.x, it.y) },
+            snap.limbs[LimbType.RIGHT_FOOT]?.takeIf { it.isAttached && it.attachedHoldId != "ground" }?.position?.let { wallZ(it.x, it.y) }
+        )
+        val slopeDeltaZ = if (!snap.isStandingOnGround && attachedHandsZ.isNotEmpty() && attachedFeetZ.isNotEmpty()) {
+            attachedHandsZ.average().toFloat() - attachedFeetZ.average().toFloat()
+        } else 0f
+        val overhangFactor = if (snap.isStandingOnGround) 0f else ((slopeDeltaZ - 0.08f) / 0.44f).coerceIn(0f, 1f)
+        val slabFactor = if (snap.isStandingOnGround) 0f else ((-slopeDeltaZ - 0.06f) / 0.36f).coerceIn(0f, 1f)
+
+        var targetPelvisZ = when {
+            snap.isStandingOnGround -> groundPlaneZ
+            feetOnGround >= 1 -> maxOf(groundPlaneZ - 0.04f, torsoEnvelopeZ + 0.24f) + jumpArcZ
+            else -> maxOf(pelvisWall + 0.24f, torsoEnvelopeZ + 0.21f) + hipSag + jumpArcZ
+        }
+        var targetChestZ = when {
+            snap.isStandingOnGround -> groundPlaneZ
+            feetOnGround >= 1 -> maxOf(groundPlaneZ - 0.05f, torsoEnvelopeZ + 0.22f) + jumpArcZ
+            else -> maxOf(chestWall + 0.22f, torsoEnvelopeZ + 0.20f) + chestSag + jumpArcZ +
+                overhangFactor * 0.032f * hs - slabFactor * 0.042f * hs
         }
 
-        fun resolveLimbTarget(type: LimbType, fallbackX: Float, fallbackY: Float): Vec3 {
-            val ls = snap.limbs[type]
-            val p = ls?.position ?: Vec2(fallbackX, fallbackY)
-            // When standing on ground: keep unattached hands relaxed beside hips (NOT stuck to wall!),
-            // and plant unattached feet visibly ON TOP of the real ground surface!
-            if (snap.isStandingOnGround) {
-                if (type.isHand && !isGrippedOnRock(type) && ls?.isDragging != true) {
-                    val sideX = if (type == LimbType.LEFT_HAND) -0.21f * hs else 0.21f * hs
-                    return Vec3(
-                        basePx + sideX,
-                        groundY + (ElenaSkinnedModel.HIP_Y - 0.05f) * hs,
-                        groundPlaneZ + 0.03f
-                    )
-                }
-                if (!type.isHand && !isGrippedOnRock(type) && ls?.isDragging != true) {
-                    val sideX = if (type == LimbType.LEFT_FOOT) -0.105f * hs else 0.105f * hs
-                    val footZ = groundPlaneZ
-                    val localGroundY = if (isBalazuc) BalazucSceneryHelper.groundHeight(basePx + sideX, footZ) + 0.03f else 0f
-                    return Vec3(basePx + sideX, localGroundY + ElenaSkinnedModel.ANKLE_Y * hs, footZ)
-                }
-            }
-            // During climbing: feet resting on ground stay on groundY; gripped limbs touch rock surface;
-            // free or dragging limbs hover naturally in front of the rock wall!
-            val footFloorZ = if (isBalazuc) maxOf(groundPlaneZ, wZ(p.x, p.y) + 0.06f) else groundPlaneZ
-            val localGroundY = if (isBalazuc) BalazucSceneryHelper.groundHeight(p.x, footFloorZ) + 0.03f else 0f
-            if (!type.isHand && ls?.attachedHoldId == "ground") {
-                return Vec3(p.x, localGroundY + ElenaSkinnedModel.ANKLE_Y * hs, groundPlaneZ)
-            }
-            val clearance = when {
-                isGrippedOnRock(type) -> if (type.isHand) 0.045f else 0.055f
-                ls?.isDragging == true -> 0.14f
-                else -> 0.22f
-            }
-            val clampedY = if (!type.isHand) maxOf(p.y, localGroundY + ElenaSkinnedModel.ANKLE_Y * hs) else p.y
-            return Vec3(p.x, clampedY, wZ(p.x, clampedY) + clearance)
+        val maxLeanZ = 0.085f * hs
+        if (targetChestZ > targetPelvisZ + maxLeanZ) targetPelvisZ = targetChestZ - maxLeanZ
+        if (targetChestZ < targetPelvisZ - maxLeanZ) targetChestZ = targetPelvisZ - maxLeanZ
+
+        if (lastSmoothRouteId != field.route.id) {
+            smoothLimbRelJoint.clear()
+            smoothLimbRelTip.clear()
+            smoothLimbTip.clear()
+            smoothPelvisZ = null
+            smoothChestZ = null
+            lastSmoothRouteId = field.route.id
         }
-
-        val handTargetL = resolveLimbTarget(LimbType.LEFT_HAND, basePx - 0.22f, basePy + 0.65f)
-        val handTargetR = resolveLimbTarget(LimbType.RIGHT_HAND, basePx + 0.22f, basePy + 0.72f)
-        val footTargetL = resolveLimbTarget(LimbType.LEFT_FOOT, basePx - 0.12f, groundY + ElenaSkinnedModel.ANKLE_Y * hs)
-        val footTargetR = resolveLimbTarget(LimbType.RIGHT_FOOT, basePx + 0.12f, groundY + ElenaSkinnedModel.ANKLE_Y * hs)
-
-        val targets = ClimbingPostureSolver.LimbTargets(
-            handL = handTargetL,
-            handR = handTargetR,
-            footL = footTargetL,
-            footR = footTargetR,
-            footLWeight = if (isGrippedOnRock(LimbType.LEFT_FOOT)) 1.0f else 0.35f,
-            footRWeight = if (isGrippedOnRock(LimbType.RIGHT_FOOT)) 1.0f else 0.35f
-        )
-        val mf = snap.muscleFatigue
-        val avgEnergy = ((mf.forearm + mf.upperArm + mf.thigh + mf.calf + mf.core) / 500f).coerceIn(0f, 1f)
-        val solved = ClimbingPostureSolver.solve(
-            targets = targets,
-            heightScale = hs,
-            fatigueSag = (1f - snap.coreTension).coerceIn(0f, 1f),
-            isStandingNeutral = snap.isStandingOnGround,
-            strengthFactor = visual?.strengthFactor ?: 0.72f,
-            flexibilityFactor = visual?.flexibilityFactor ?: 0.65f,
-            energyFactor = avgEnergy,
-            momentumVec = ClimbingPostureSolver.Vec2Like(snap.pelvisVelocity.x, snap.pelvisVelocity.y)
-        )
-
-        // When standing peacefully on the ground, keep Elena's pelvis strictly above real groundY
-        // so her climbing shoes sit cleanly ON TOP of the cobblestones instead of sinking in!
-        val finalPosture = if (snap.isStandingOnGround) {
-            val standingPelvisY = groundY + ElenaSkinnedModel.PELVIS_Y * hs
-            solved.copy(
-                overhangFactor = 0f,
-                slabFactor = 0f,
-                pelvis = Vec3(basePx, standingPelvisY, groundPlaneZ),
-                chest = Vec3(basePx, standingPelvisY + (ElenaSkinnedModel.SPINE_Y - ElenaSkinnedModel.PELVIS_Y) * hs, groundPlaneZ),
-                spineDir = Vec3(0f, 1f, 0f),
-                torsoFwd = Vec3(0f, 0f, -1f)
-            )
+        val torsoZAlpha = (1f - kotlin.math.exp((-24.0 * lastFrameDt).coerceAtLeast(-20.0))).toFloat().coerceIn(0.22f, 1f)
+        val rawSmoothedPelvisZ = smoothPelvisZ?.takeIf { kotlin.math.abs(it - targetPelvisZ) < 1.2f }
+            ?.let { it + (targetPelvisZ - it) * torsoZAlpha } ?: targetPelvisZ
+        val rawSmoothedChestZ = smoothChestZ?.takeIf { kotlin.math.abs(it - targetChestZ) < 1.2f }
+            ?.let { it + (targetChestZ - it) * torsoZAlpha } ?: targetChestZ
+        val minTorsoZ = if (snap.isStandingOnGround) {
+            maxOf(groundPlaneZ - 0.02f, torsoEnvelopeZ + 0.42f)
         } else {
-            // Enforce generous rock-wall clearance while climbing so Elena never clips into limestone
-            val minClearZ = maxOf(
-                wZ(solved.pelvis.x, solved.pelvis.y) + 0.24f,
-                wZ(solved.chest.x, solved.chest.y) + 0.22f
-            )
-            val shiftZ = (minClearZ - solved.pelvis.z).coerceAtLeast(0f)
-            if (shiftZ > 0.001f) {
-                val dz = Vec3(0f, 0f, shiftZ)
-                solved.copy(
-                    pelvis = solved.pelvis + dz,
-                    chest = solved.chest + dz,
-                    neckBase = solved.neckBase + dz,
-                    head = solved.head + dz,
-                    shoulderL = solved.shoulderL + dz,
-                    shoulderR = solved.shoulderR + dz,
-                    elbowL = solved.elbowL + dz,
-                    elbowR = solved.elbowR + dz,
-                    handL = solved.handL + dz,
-                    handR = solved.handR + dz,
-                    hipL = solved.hipL + dz,
-                    hipR = solved.hipR + dz,
-                    kneeL = solved.kneeL + dz,
-                    kneeR = solved.kneeR + dz,
-                    footL = solved.footL + dz,
-                    footR = solved.footR + dz
-                )
-            } else solved
+            torsoEnvelopeZ + 0.19f + jumpArcZ
         }
+        val pelvisZ = maxOf(rawSmoothedPelvisZ, minTorsoZ)
+        val chestZ = maxOf(rawSmoothedChestZ, minTorsoZ).coerceIn(pelvisZ - maxLeanZ, pelvisZ + maxLeanZ)
+        smoothPelvisZ = pelvisZ
+        smoothChestZ = chestZ
+
+        val standGroundBiasY = if (snap.isStandingOnGround && isBalazuc) {
+            BalazucSceneryHelper.groundHeight(basePelvisX, pelvisZ) + 0.03f
+        } else 0f
+        val pelvis3 = Vec3(basePelvisX, basePelvisY + standGroundBiasY, pelvisZ)
+        val chest3 = Vec3(baseChestX, baseChestY + standGroundBiasY, chestZ)
+        val spineRaw = chest3 - pelvis3
+        val spineDir = spineRaw * (1f / spineRaw.length().coerceAtLeast(1e-4f))
+        val spineTiltZDeg = (-Math.toDegrees(kotlin.math.atan2(spineDir.x.toDouble(), spineDir.y.coerceAtLeast(0.15f).toDouble()))).toFloat().coerceIn(-20f, 20f)
+        val spineTiltRad = Math.toRadians(spineTiltZDeg.toDouble()).toFloat()
+        val torsoRight = Vec3(cos(spineTiltRad), sin(spineTiltRad), 0f)
+        val torsoFwd = Vec3(
+            torsoRight.y * spineDir.z - torsoRight.z * spineDir.y,
+            torsoRight.z * spineDir.x - torsoRight.x * spineDir.z,
+            torsoRight.x * spineDir.y - torsoRight.y * spineDir.x
+        ).normalized().let { if (it.z > 0f) it * -1f else it }
+
+        // Snappy 85 Hz XY / 55 Hz Z limb-tip tracking identical to renderClimberHuman3D
+        val xyAlpha = (1f - kotlin.math.exp((-85.0 * lastFrameDt).coerceAtLeast(-20.0))).toFloat().coerceIn(0.72f, 1f)
+        val zAlpha = (1f - kotlin.math.exp((-55.0 * lastFrameDt).coerceAtLeast(-20.0))).toFloat().coerceIn(0.55f, 1f)
+        fun smoothRelV3(prev: Vec3?, target: Vec3): Vec3 {
+            if (prev == null || (prev - target).length() > 0.9f) return target
+            return Vec3(
+                prev.x + (target.x - prev.x) * xyAlpha,
+                prev.y + (target.y - prev.y) * xyAlpha,
+                prev.z + (target.z - prev.z) * zAlpha
+            )
+        }
+
+        fun resolveDirectTip(type: LimbType): Vec3 {
+            val ls = snap.limbs[type]
+            val sideSign = if (type.isLeft) -1f else 1f
+            val anchor = if (type.isHand) {
+                chest3 + torsoRight * (sideSign * ElenaSkinnedModel.SHOULDER_X * hs)
+            } else {
+                pelvis3 + torsoRight * (sideSign * ElenaSkinnedModel.HIP_X * hs)
+            }
+            val shakeOffX = if (ls?.isShaking == true) sin(ls.shakePhase) * 0.06f else 0f
+            val shakeOffY = if (ls?.isShaking == true) cos(ls.shakePhase * 1.3f) * 0.03f else 0f
+            val rawX = (ls?.position?.x ?: (basePelvisX + sideSign * 0.16f)) + shakeOffX
+            val rawY = (ls?.position?.y ?: basePelvisY) + shakeOffY + standGroundBiasY
+
+            val isGroundFoot = !type.isHand && ls?.isDragging != true && ls?.attachedHoldId == "ground"
+            val isBracedFoot = !type.isHand && ls?.attachedHoldId == "wall_brace" && hangSwing <= 0.46f
+            val isStandingFree = snap.isStandingOnGround && ls?.isDragging != true && (ls?.isAttached != true || ls.attachedHoldId == "ground")
+            val tipClear = when {
+                ls?.isDragging == true -> 0.052f
+                isBracedFoot -> 0.028f
+                ls?.isAttached == true || ls?.isSmearing == true -> if (type.isHand) 0.024f else 0.032f
+                snap.isHangingFromRope || snap.phase == ClimbPhase.FALLING || snap.phase == ClimbPhase.CAUGHT_ON_ROPE -> 0.085f + hangSwing * 0.45f
+                else -> 0.095f
+            }
+            val rawZ = when {
+                isStandingFree -> groundPlaneZ
+                isGroundFoot -> groundPlaneZ
+                else -> safeWallZ(rawX, rawY, tipClear) + jumpArcZ
+            }
+            val groundYAtTip = if (isBalazuc) BalazucSceneryHelper.groundHeight(rawX, rawZ) + 0.03f else 0f
+            val tipY = if (isGroundFoot || (isStandingFree && !type.isHand)) {
+                maxOf(rawY, groundYAtTip + ElenaSkinnedModel.ANKLE_Y * hs)
+            } else {
+                rawY
+            }
+            val rawTip = Vec3(rawX, tipY, rawZ)
+            val relT = smoothRelV3(smoothLimbRelTip[type], rawTip - anchor)
+            smoothLimbRelTip[type] = relT
+            var candidate = anchor + relT
+            if (!isStandingFree && !isGroundFoot) {
+                val minTz = safeWallZ(candidate.x, candidate.y, tipClear * 0.9f) + jumpArcZ
+                if (candidate.z < minTz) candidate = Vec3(candidate.x, candidate.y, minTz)
+            }
+            smoothLimbTip[type] = candidate
+            return candidate
+        }
+
+        val handL3 = resolveDirectTip(LimbType.LEFT_HAND)
+        val handR3 = resolveDirectTip(LimbType.RIGHT_HAND)
+        val footL3 = resolveDirectTip(LimbType.LEFT_FOOT)
+        val footR3 = resolveDirectTip(LimbType.RIGHT_FOOT)
+
+        val neckBase3 = chest3 + spineDir * (0.048f * hs)
+        val head3 = neckBase3 + spineDir * (0.145f * hs)
+        val stanceMode = when {
+            overhangFactor >= 0.32f -> ClimbingPostureSolver.StancePreset.OVERHANG
+            slabFactor >= 0.30f -> ClimbingPostureSolver.StancePreset.SLAB
+            else -> ClimbingPostureSolver.StancePreset.VERTICAL
+        }
+
+        val livePosture = ClimbingPostureSolver.PostureResult(
+            stanceMode = stanceMode,
+            overhangFactor = overhangFactor,
+            slabFactor = slabFactor,
+            pelvis = pelvis3,
+            chest = chest3,
+            neckBase = neckBase3,
+            head = head3,
+            shoulderL = chest3 - torsoRight * (ElenaSkinnedModel.SHOULDER_X * hs),
+            shoulderR = chest3 + torsoRight * (ElenaSkinnedModel.SHOULDER_X * hs),
+            elbowL = handL3,
+            elbowR = handR3,
+            handL = handL3,
+            handR = handR3,
+            hipL = pelvis3 - torsoRight * (ElenaSkinnedModel.HIP_X * hs),
+            hipR = pelvis3 + torsoRight * (ElenaSkinnedModel.HIP_X * hs),
+            kneeL = footL3,
+            kneeR = footR3,
+            footL = footL3,
+            footR = footR3,
+            spineDir = spineDir,
+            torsoRight = torsoRight,
+            torsoFwd = torsoFwd,
+            leftArmAngleDeg = 120f,
+            rightArmAngleDeg = 120f,
+            torsoPitchDeg = Math.toDegrees(kotlin.math.atan2(spineDir.z.toDouble(), spineDir.y.coerceAtLeast(0.05f).toDouble())).toFloat(),
+            spineTiltZDeg = spineTiltZDeg,
+            comWorld = pelvis3 * 0.58f + chest3 * 0.30f + head3 * 0.12f,
+            slopeDeltaZ = slopeDeltaZ
+        )
 
         elenaRenderer.render(
             vpMatrix = vpMatrix,
             camPos = lastCamPos,
             sunDir = sunDir,
-            targetPosture = finalPosture,
+            targetPosture = livePosture,
             faceWallNegativeZ = true,
             heightScale = hs,
             elapsedSec = snap.elapsedMs * 0.001f,
             chalkAmount = 0.44f,
             wearsHarness = snap.hasRope,
             harnessWebbingTexId = textures.harnessWebbing,
-            enableSmoothing = true,
-            handTargetOverrideL = if (snap.isStandingOnGround) handTargetL else null,
-            handTargetOverrideR = if (snap.isStandingOnGround) handTargetR else null,
-            footTargetOverrideL = if (snap.isStandingOnGround) footTargetL else null,
-            footTargetOverrideR = if (snap.isStandingOnGround) footTargetR else null,
-            wallZFn = { x, y -> wZ(x, y) },
-            groundYFn = { x, z -> if (isBalazuc) BalazucSceneryHelper.groundHeight(x, z) + 0.03f else 0f }
+            enableSmoothing = false,
+            handTargetOverrideL = handL3,
+            handTargetOverrideR = handR3,
+            footTargetOverrideL = footL3,
+            footTargetOverrideR = footR3,
+            wallZFn = { x, y -> wallZ(x, y) },
+            groundYFn = { x, z -> if (isBalazuc) BalazucSceneryHelper.groundHeight(x, z) + 0.03f else 0f },
+            directLiveMode = true
         )
     }
 
