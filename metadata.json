@@ -1,0 +1,8 @@
+{
+  "name": "Vertical GRIP",
+  "description": "3D Sportklettern am Naturfels und in der Halle mit Puls, Muskelgruppen und Training.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
