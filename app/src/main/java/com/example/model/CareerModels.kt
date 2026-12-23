@@ -6,10 +6,11 @@ enum class Sex(val label: String, val strengthFactor: Float) {
 }
 
 enum class HairStyle {
-    CURLY_BROWN,      // Julia: shoulder-length curly locks with spring-damper curls
-    LONG_BLONDE,      // Sunny: long flowing blonde multi-segment pendulum chain
-    SHORT_BLACK,      // Johnny: crisp short black tapered cut
-    MAN_BUN_BLONDE    // Gary: dark-blonde tied man bun with loose nape/temple strands
+    CURLY_BROWN,          // Julia: shoulder-length curly locks with spring-damper curls
+    LONG_BLONDE,          // Sunny: long flowing blonde multi-segment pendulum chain
+    SHORT_BLACK,          // Johnny: crisp short black tapered cut
+    MAN_BUN_BLONDE,       // Gary: dark-blonde tied man bun with loose nape/temple strands
+    HIGH_PONYTAIL_FIXED   // Elena: solid sculpted fixed high ponytail (zero gaps, zero physics)
 }
 
 enum class GlassesStyle {
@@ -357,7 +358,10 @@ data class CharacterVisualProfile(
     val thighScale: Float = muscleScale,
     val calfScale: Float = muscleScale,
     val coreScale: Float = muscleScale,
-    val fatScale: Float = 1.0f
+    val fatScale: Float = 1.0f,
+    val strengthFactor: Float = 0.7f,
+    val flexibilityFactor: Float = 0.5f,
+    val dynamicsFactor: Float = 0.5f
 ) {
     companion object {
         private fun segScale(muscleVal: Float, strengthFactor: Float, gripBonus: Float = 0f): Float {
@@ -371,6 +375,9 @@ data class CharacterVisualProfile(
             val fatScale = (0.94f + (skills.fatKg / 14.5f) * 0.28f).coerceIn(0.94f, 1.28f)
             val femWaistMult = if (character.sex == Sex.FEMALE) 0.94f else 1.0f
             val combinedMuscle = (0.84f + (skills.muscleAverage * sf / 100f) * 0.42f).coerceIn(0.80f, 1.32f)
+            val effStrength = ((skills.kraft * 0.55f + skills.muscleAverage * 0.45f) * sf / 60f).coerceIn(0.22f, 1.35f)
+            val effFlex = (skills.gelenkigkeit / 100f).coerceIn(0.05f, 1.0f)
+            val effDyn = ((skills.kraft * 0.45f + skills.balance * 0.30f + skills.mut * 0.25f) * sf / 75f).coerceIn(0.18f, 1.30f)
             return CharacterVisualProfile(
                 characterId = character.id,
                 sex = character.sex,
@@ -383,7 +390,10 @@ data class CharacterVisualProfile(
                 thighScale = segScale(skills.muskelOberschenkel, sf) * (if (character.id == "sunny") 1.10f else 1.0f),
                 calfScale = segScale(skills.muskelWaden, sf) * (if (character.id == "sunny") 1.07f else 1.0f),
                 coreScale = (segScale(skills.muskelRumpf, sf) * fatScale * femWaistMult).coerceIn(0.82f, 1.36f),
-                fatScale = fatScale
+                fatScale = fatScale,
+                strengthFactor = effStrength,
+                flexibilityFactor = effFlex,
+                dynamicsFactor = effDyn
             )
         }
     }
@@ -564,6 +574,41 @@ object CareerCatalog {
                 shoeHasWhiteEmblem = true,
                 shoeHasNeonOrangeLoop = true,
                 irisR = 0.32f, irisG = 0.44f, irisB = 0.28f
+            )
+        ),
+
+        // 5. Elena (w, 22 J.): brand-new modern PBR Pro-Alpin showcase climber with fixed high ponytail
+        buildCharacter(
+            id = "elena",
+            name = "Elena",
+            sex = Sex.FEMALE,
+            heightCm = 171,
+            targetStartWeightKg = 59.0f,
+            archetype = "Pro-Alpin · 2027 PBR",
+            bio = "22 J., athletisch, fester hoher Pferdeschwanz, Merino-Shirt & Softshell-Shorts.",
+            fatKg = 4.6f,
+            skills = CharacterSkills(
+                ausdauer = 26f, kraft = 32f, gelenkigkeit = 34f, mut = 24f, balance = 28f,
+                griffkraft = 26f, konzentration = 25f,
+                muskelUnterarm = 30f, muskelOberarm = 28f, muskelOberschenkel = 32f, muskelWaden = 29f, muskelRumpf = 34f
+            ),
+            appearance = CharacterAppearance(
+                skinR = 0.86f, skinG = 0.69f, skinB = 0.56f,      // warm sunlit skin
+                hairR = 0.22f, hairG = 0.14f, hairB = 0.10f,      // deep espresso brunette
+                shirtR = 0.27f, shirtG = 0.42f, shirtB = 0.35f,   // alpine sage-green Merino shirt
+                pantsR = 0.16f, pantsG = 0.18f, pantsB = 0.21f,   // slate anthracite Softshell shorts
+                shoeR = 0.16f, shoeG = 0.18f, shoeB = 0.22f,      // matte black/slate shoe
+                harnessR = 0.14f, harnessG = 0.16f, harnessB = 0.19f, // graphite alpine harness
+                harnessAccentR = 0.40f, harnessAccentG = 0.72f, harnessAccentB = 0.81f, // ice-blue accent
+                baseHeightFactor = 0.97f,
+                shoulderWidthFactor = 0.96f,
+                hipWidthFactor = 1.02f,
+                accentHex = 0xFF66B8CE,
+                hairStyle = HairStyle.HIGH_PONYTAIL_FIXED,
+                glassesStyle = GlassesStyle.NONE,
+                topStyle = TopStyle.TIGHT_TOP,
+                pantsStyle = PantsStyle.LEGGINGS,
+                irisR = 0.38f, irisG = 0.26f, irisB = 0.15f
             )
         )
     )

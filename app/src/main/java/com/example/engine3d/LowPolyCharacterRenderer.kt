@@ -57,7 +57,7 @@ internal class CharacterMeshSet {
         pelvisGlutes = GlMesh(CharacterMeshBuilders.buildPelvisGlutesMesh())
         shoulderGirdle = GlMesh(CharacterMeshBuilders.buildShoulderGirdleMesh())
         upperArm = GlMesh(CharacterMeshBuilders.buildSculptedLimb(0.062f, 0.058f, 0.053f, midT = 0.42f))
-        forearm = GlMesh(CharacterMeshBuilders.buildSculptedLimb(0.053f, 0.048f, 0.037f, midT = 0.34f))
+        forearm = GlMesh(CharacterMeshBuilders.buildSculptedForearmMesh())
         thigh = GlMesh(CharacterMeshBuilders.buildSculptedLimb(0.094f, 0.086f, 0.072f, midT = 0.44f))
         calf = GlMesh(CharacterMeshBuilders.buildSculptedLimb(0.071f, 0.066f, 0.048f, midT = 0.36f))
         handLeft = GlMesh(CharacterMeshBuilders.buildHandMesh(isLeft = true))
@@ -109,6 +109,7 @@ internal class CharacterMeshSet {
         HairStyle.LONG_BLONDE -> hairLong ?: hair
         HairStyle.MAN_BUN_BLONDE -> hairManBun ?: hair
         HairStyle.SHORT_BLACK -> hairShortCrop ?: hair
+        HairStyle.HIGH_PONYTAIL_FIXED -> hairManBun ?: hair
     }
 }
 
@@ -515,6 +516,9 @@ internal object LowPolyCharacterRenderer {
             }
             HairStyle.SHORT_BLACK -> {
                 // Sculpted French crop / quiff mesh is complete and clean on its own — zero glued-on shapes!
+            }
+            HairStyle.HIGH_PONYTAIL_FIXED -> {
+                // Rendered via ElenaCharacterRenderer's watertight solid sculpted hood & fixed ponytail (no physics!).
             }
         }
     }

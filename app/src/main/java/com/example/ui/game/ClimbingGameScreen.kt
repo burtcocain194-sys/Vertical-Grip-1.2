@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Refresh
@@ -128,6 +129,7 @@ fun ClimbingGameScreen(
     orbitPitchDeg: Float,
     characterVisual: CharacterVisualProfile?,
     trainingReport: ClimbTrainingReport? = null,
+    useNextGenCharacter: Boolean = true,
     onPhysicsStep: (Float) -> PhysicsSnapshot,
     onJoystickDragStart: (LimbType) -> Unit,
     onJoystickDrag: (LimbType, Vec2) -> Unit,
@@ -173,7 +175,8 @@ fun ClimbingGameScreen(
         brushActive = false,
         orbitYawDeg = orbitYawDeg,
         orbitPitchDeg = orbitPitchDeg,
-        characterVisual = characterVisual
+        characterVisual = characterVisual,
+        useNextGenCharacter = useNextGenCharacter
     )
 
     val density = LocalDensity.current
@@ -930,8 +933,10 @@ fun ClimbingGameScreen(
             modifier = Modifier.align(Alignment.Center)
         ) {
             val report = trainingReport
-            val showFirstAscent = isFirstAscent || (report?.isFirstAscent == true)
+            val isAborted = report?.isSummit == false
+            val showFirstAscent = !isAborted && (isFirstAscent || (report?.isFirstAscent == true))
             val perfColor = when {
+                isAborted -> SafetyOrange
                 (report?.performanceScore ?: 70) >= 82 -> GripExcellent
                 (report?.performanceScore ?: 70) >= 58 -> CarabinerGold
                 else -> SafetyOrange
@@ -960,7 +965,7 @@ fun ClimbingGameScreen(
                             .background(perfColor.copy(alpha = 0.22f))
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.EmojiEvents,
+                            imageVector = if (isAborted) Icons.Filled.Flag else Icons.Filled.EmojiEvents,
                             contentDescription = "Auswertung",
                             tint = perfColor,
                             modifier = Modifier.size(30.dp)
@@ -995,7 +1000,7 @@ fun ClimbingGameScreen(
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = when {
-                            report?.isSummit == false -> report.performanceLabel.ifBlank { "Versuch abgeschlossen" }
+                            isAborted -> report?.performanceLabel?.ifBlank { "Route abgebrochen" } ?: "Route abgebrochen"
                             report != null -> report.performanceLabel
                             else -> stringResource(R.string.summit_reached)
                         },

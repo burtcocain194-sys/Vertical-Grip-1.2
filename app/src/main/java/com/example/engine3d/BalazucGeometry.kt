@@ -190,10 +190,24 @@ object BalazucGeometry {
             }
         }
 
-        val maxFaceVerts = stride * (rows + 1) * 2
+        fun sampleFrontZ(x: Float, y: Float): Float = field.surfaceZ(x, y)
+        fun sampleBackZ(x: Float, y: Float): Float {
+            val fz = field.surfaceZ(x, y)
+            val thick = cliffThickness(x, y)
+            val backRipple = sin(x * 0.45f + y * 0.25f) * 0.85f + cos(x * 0.9f - y * 0.35f) * 0.42f
+            return minOf(fz - thick + backRipple, fz - 3.6f)
+        }
+        fun sampleBackNormal(x: Float, y: Float): Vec3 {
+            val eps = 0.16f
+            val dzdx = (sampleBackZ(x + eps, y) - sampleBackZ(x - eps, y)) / (2f * eps)
+            val dzdy = (sampleBackZ(x, y + eps) - sampleBackZ(x, y - eps)) / (2f * eps)
+            return Vec3(dzdx, dzdy, -1f).normalized()
+        }
+
+        val maxFaceVerts = stride * (rows + 1) * 2 + 2048
         val faceVerts = FloatArray(maxFaceVerts * 8)
         var fvLen = 0
-        val faceInds = ShortArray(cols * rows * 12)
+        val faceInds = ShortArray(cols * rows * 12 + 3072)
         var fiLen = 0
         val frontIdxMap = IntArray(stride * (rows + 1)) { -1 }
         val backIdxMap = IntArray(stride * (rows + 1)) { -1 }
@@ -257,6 +271,15 @@ object BalazucGeometry {
             }
         }
 
+        fun addFaceVert(x: Float, y: Float, z: Float, n: Vec3): Short {
+            val id = nextV++
+            faceVerts[fvLen++] = x; faceVerts[fvLen++] = y; faceVerts[fvLen++] = z
+            faceVerts[fvLen++] = n.x; faceVerts[fvLen++] = n.y; faceVerts[fvLen++] = n.z
+            faceVerts[fvLen++] = (x / WORLD_WIDTH).coerceIn(0f, 1f)
+            faceVerts[fvLen++] = (y / WORLD_HEIGHT).coerceIn(0f, 1f)
+            return id.toShort()
+        }
+
         for (r in 0 until rows) {
             for (c in 0 until cols) {
                 val i0 = r * stride + c
@@ -268,18 +291,46 @@ object BalazucGeometry {
                 if (f0 >= 0 && f1 >= 0 && f2 >= 0 && f3 >= 0) {
                     faceInds[fiLen++] = f0.toShort(); faceInds[fiLen++] = f1.toShort(); faceInds[fiLen++] = f2.toShort()
                     faceInds[fiLen++] = f1.toShort(); faceInds[fiLen++] = f3.toShort(); faceInds[fiLen++] = f2.toShort()
-                }
-                val b0 = backIdxMap[i0]; val b1 = backIdxMap[i1]
-                val b2 = backIdxMap[i2]; val b3 = backIdxMap[i3]
-                if (b0 >= 0 && b1 >= 0 && b2 >= 0 && b3 >= 0) {
-                    faceInds[fiLen++] = b0.toShort(); faceInds[fiLen++] = b2.toShort(); faceInds[fiLen++] = b1.toShort()
-                    faceInds[fiLen++] = b1.toShort(); faceInds[fiLen++] = b2.toShort(); faceInds[fiLen++] = b3.toShort()
+                    val b0 = backIdxMap[i0]; val b1 = backIdxMap[i1]
+                    val b2 = backIdxMap[i2]; val b3 = backIdxMap[i3]
+                    if (b0 >= 0 && b1 >= 0 && b2 >= 0 && b3 >= 0) {
+                        faceInds[fiLen++] = b0.toShort(); faceInds[fiLen++] = b2.toShort(); faceInds[fiLen++] = b1.toShort()
+                        faceInds[fiLen++] = b1.toShort(); faceInds[fiLen++] = b2.toShort(); faceInds[fiLen++] = b3.toShort()
+                    }
+                } else {
+                    val solidCount = (if (solid[i0]) 1 else 0) + (if (solid[i1]) 1 else 0) +
+                        (if (solid[i2]) 1 else 0) + (if (solid[i3]) 1 else 0)
+                    if (solidCount in 1..3 && nextV + 8 < 32400 && fvLen + 64 < faceVerts.size && fiLen + 12 < faceInds.size) {
+                        val x0 = posX[i0]; val y0 = minOf(posY[i0], crestY(x0))
+                        val x1 = posX[i1]; val y1 = minOf(posY[i1], crestY(x1))
+                        val x2 = posX[i2]; val y2 = minOf(posY[i2], crestY(x2))
+                        val x3 = posX[i3]; val y3 = minOf(posY[i3], crestY(x3))
+                        val area1 = abs((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0))
+                        val area2 = abs((x3 - x1) * (y2 - y1) - (y3 - y1) * (x2 - x1))
+                        if (area1 > 1e-4f || area2 > 1e-4f) {
+                            val pf0 = addFaceVert(x0, y0, sampleFrontZ(x0, y0), field.surfaceNormal(x0, y0))
+                            val pf1 = addFaceVert(x1, y1, sampleFrontZ(x1, y1), field.surfaceNormal(x1, y1))
+                            val pf2 = addFaceVert(x2, y2, sampleFrontZ(x2, y2), field.surfaceNormal(x2, y2))
+                            val pf3 = addFaceVert(x3, y3, sampleFrontZ(x3, y3), field.surfaceNormal(x3, y3))
+                            if (area1 > 1e-4f) { faceInds[fiLen++] = pf0; faceInds[fiLen++] = pf1; faceInds[fiLen++] = pf2 }
+                            if (area2 > 1e-4f) { faceInds[fiLen++] = pf1; faceInds[fiLen++] = pf3; faceInds[fiLen++] = pf2 }
+                            val pb0 = addFaceVert(x0, y0, sampleBackZ(x0, y0), sampleBackNormal(x0, y0))
+                            val pb1 = addFaceVert(x1, y1, sampleBackZ(x1, y1), sampleBackNormal(x1, y1))
+                            val pb2 = addFaceVert(x2, y2, sampleBackZ(x2, y2), sampleBackNormal(x2, y2))
+                            val pb3 = addFaceVert(x3, y3, sampleBackZ(x3, y3), sampleBackNormal(x3, y3))
+                            if (area1 > 1e-4f) { faceInds[fiLen++] = pb0; faceInds[fiLen++] = pb2; faceInds[fiLen++] = pb1 }
+                            if (area2 > 1e-4f) { faceInds[fiLen++] = pb1; faceInds[fiLen++] = pb2; faceInds[fiLen++] = pb3 }
+                        }
+                    }
                 }
             }
         }
 
-        // Top crest cap & left/right blocky flank caps (clean closed limestone massif!)
-        val maxCapQuads = 76 * 8 + 24 * 2 + 32
+        // Top crest cap & left/right blocky flank caps (100% flush with zero overlapping stair-steps!)
+        val crestSegs = 96
+        val crestDepthSegs = 10
+        val sideRows = 28
+        val maxCapQuads = crestSegs * crestDepthSegs + sideRows * 2 + 32
         val capVerts = FloatArray(maxCapQuads * 4 * 8)
         var cvLen = 0
         val capInds = ShortArray(maxCapQuads * 6)
@@ -302,68 +353,76 @@ object BalazucGeometry {
             cNext += 4
         }
 
-        fun sampleFrontZ(x: Float, y: Float): Float = field.surfaceZ(x, y)
-        fun sampleBackZ(x: Float, y: Float): Float {
-            val fz = field.surfaceZ(x, y)
-            val thick = cliffThickness(x, y)
-            val backRipple = sin(x * 0.45f + y * 0.25f) * 0.85f + cos(x * 0.9f - y * 0.35f) * 0.42f
-            return minOf(fz - thick + backRipple, fz - 3.6f)
+        val cGrid = Array(crestSegs + 1) { Array(crestDepthSegs + 1) { Vec3(0f, 0f, 0f) } }
+        val cGridN = Array(crestSegs + 1) { Array(crestDepthSegs + 1) { Vec3(0f, 1f, 0f) } }
+        val cGridV = Array(crestSegs + 1) { FloatArray(crestDepthSegs + 1) }
+        for (i in 0..crestSegs) {
+            val x = xMin + (i.toFloat() / crestSegs) * (xMax - xMin)
+            val y = crestY(x)
+            val zF = sampleFrontZ(x, y)
+            val zB = sampleBackZ(x, y)
+            val depthSpan = abs(zF - zB).coerceAtLeast(3.5f) * 0.22f
+            for (d in 0..crestDepthSegs) {
+                val s = d.toFloat() / crestDepthSegs
+                val bell = sin(s * PI.toFloat())
+                val dome = bell * 0.72f + sin(x * 0.85f + s * 3.0f) * 0.09f * bell
+                cGrid[i][d] = Vec3(x, y + dome, zF + (zB - zF) * s)
+                cGridV[i][d] = s * depthSpan
+            }
         }
-
-        val crestSegs = 76
-        val crestDepthSegs = 8
         for (i in 0 until crestSegs) {
-            val x0 = xMin + (i.toFloat() / crestSegs) * (xMax - xMin)
-            val x1 = xMin + ((i + 1).toFloat() / crestSegs) * (xMax - xMin)
-            val y0 = crestY(x0) - 0.14f
-            val y1 = crestY(x1) - 0.14f
-            val zF0 = sampleFrontZ(x0, y0)
-            val zB0 = sampleBackZ(x0, y0)
-            val zF1 = sampleFrontZ(x1, y1)
-            val zB1 = sampleBackZ(x1, y1)
-            val u0 = x0 * 0.24f
-            val u1 = x1 * 0.24f
-            val depthSpan = abs(zF0 - zB0).coerceAtLeast(3.5f) * 0.22f
             for (d in 0 until crestDepthSegs) {
-                val s0 = d.toFloat() / crestDepthSegs
-                val s1 = (d + 1).toFloat() / crestDepthSegs
-                val dome0 = sin(s0 * PI.toFloat()) * 0.80f + sin(x0 * 0.85f + s0 * 3.0f) * 0.10f * sin(s0 * PI.toFloat())
-                val dome1 = sin(s1 * PI.toFloat()) * 0.80f + sin(x0 * 0.85f + s1 * 3.0f) * 0.10f * sin(s1 * PI.toFloat())
-                val dome0r = sin(s0 * PI.toFloat()) * 0.80f + sin(x1 * 0.85f + s0 * 3.0f) * 0.10f * sin(s0 * PI.toFloat())
-                val dome1r = sin(s1 * PI.toFloat()) * 0.80f + sin(x1 * 0.85f + s1 * 3.0f) * 0.10f * sin(s1 * PI.toFloat())
-                val p00 = Vec3(x0, y0 + dome0, zF0 + (zB0 - zF0) * s0)
-                val p10 = Vec3(x1, y1 + dome0r, zF1 + (zB1 - zF1) * s0)
-                val p01 = Vec3(x0, y0 + dome1, zF0 + (zB0 - zF0) * s1)
-                val p11 = Vec3(x1, y1 + dome1r, zF1 + (zB1 - zF1) * s1)
-                var n = (p10 - p00).cross(p01 - p00).normalized()
+                val p00 = cGrid[i][d]; val p10 = cGrid[i + 1][d]
+                val p01 = cGrid[i][d + 1]; val p11 = cGrid[i + 1][d + 1]
+                var n = (p10 - p00).cross(p01 - p00)
                 if (n.y < 0f) n = n * -1f
-                addQuad(p00, p10, p01, p11, n, n, n, n, u0, s0 * depthSpan, u1, s1 * depthSpan)
+                cGridN[i][d] = cGridN[i][d] + n
+                cGridN[i + 1][d] = cGridN[i + 1][d] + n
+                cGridN[i][d + 1] = cGridN[i][d + 1] + n
+                cGridN[i + 1][d + 1] = cGridN[i + 1][d + 1] + n
+            }
+        }
+        for (i in 0..crestSegs) {
+            for (d in 0..crestDepthSegs) {
+                cGridN[i][d] = if (cGridN[i][d].length() > 1e-5f) cGridN[i][d].normalized() else Vec3(0f, 1f, 0f)
+            }
+        }
+        for (i in 0 until crestSegs) {
+            val u0 = cGrid[i][0].x * 0.24f
+            val u1 = cGrid[i + 1][0].x * 0.24f
+            for (d in 0 until crestDepthSegs) {
+                addQuad(
+                    cGrid[i][d], cGrid[i + 1][d], cGrid[i][d + 1], cGrid[i + 1][d + 1],
+                    cGridN[i][d], cGridN[i + 1][d], cGridN[i][d + 1], cGridN[i + 1][d + 1],
+                    u0, cGridV[i][d], u1, cGridV[i + 1][d + 1]
+                )
             }
         }
 
-        val sideRows = 24
         for (r in 0 until sideRows) {
             val f0 = r.toFloat() / sideRows
             val f1 = (r + 1).toFloat() / sideRows
-            // Left cap
             val lyMax = crestY(xMin)
             val ly0 = yMin + f0 * (lyMax - yMin)
             val ly1 = yMin + f1 * (lyMax - yMin)
+            val lzF0 = sampleFrontZ(xMin, ly0); val lzB0 = sampleBackZ(xMin, ly0)
+            val lzF1 = sampleFrontZ(xMin, ly1); val lzB1 = sampleBackZ(xMin, ly1)
             val nL = Vec3(-1f, 0f, 0f)
             addQuad(
-                Vec3(xMin, ly0, sampleBackZ(xMin, ly0)), Vec3(xMin, ly0, sampleFrontZ(xMin, ly0)),
-                Vec3(xMin, ly1, sampleBackZ(xMin, ly1)), Vec3(xMin, ly1, sampleFrontZ(xMin, ly1)),
-                nL, nL, nL, nL, 0f, ly0 * 0.25f, 1.5f, ly1 * 0.25f
+                Vec3(xMin, ly0, lzB0), Vec3(xMin, ly0, lzF0),
+                Vec3(xMin, ly1, lzB1), Vec3(xMin, ly1, lzF1),
+                nL, nL, nL, nL, 0f, ly0 * 0.25f, abs(lzF0 - lzB0) * 0.24f, ly1 * 0.25f
             )
-            // Right cap (river-facing flank!)
             val ryMax = crestY(xMax)
             val ry0 = yMin + f0 * (ryMax - yMin)
             val ry1 = yMin + f1 * (ryMax - yMin)
+            val rzF0 = sampleFrontZ(xMax, ry0); val rzB0 = sampleBackZ(xMax, ry0)
+            val rzF1 = sampleFrontZ(xMax, ry1); val rzB1 = sampleBackZ(xMax, ry1)
             val nR = Vec3(1f, 0f, 0f)
             addQuad(
-                Vec3(xMax, ry0, sampleFrontZ(xMax, ry0)), Vec3(xMax, ry0, sampleBackZ(xMax, ry0)),
-                Vec3(xMax, ry1, sampleFrontZ(xMax, ry1)), Vec3(xMax, ry1, sampleBackZ(xMax, ry1)),
-                nR, nR, nR, nR, 0f, ry0 * 0.25f, 1.5f, ry1 * 0.25f
+                Vec3(xMax, ry0, rzF0), Vec3(xMax, ry0, rzB0),
+                Vec3(xMax, ry1, rzF1), Vec3(xMax, ry1, rzB1),
+                nR, nR, nR, nR, 0f, ry0 * 0.25f, abs(rzF0 - rzB0) * 0.24f, ry1 * 0.25f
             )
         }
 

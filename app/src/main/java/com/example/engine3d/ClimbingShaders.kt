@@ -84,31 +84,48 @@ object ClimbingShaders {
             return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
         }
 
-        // Dual-scale rotated anti-tiling sample eliminates repeating patterns on wide 29 m cliffs!
+        // Dual-scale rotated anti-tiling sample eliminates repeating patterns & keeps close-ups razor sharp!
         vec3 sampleAntiTiled(sampler2D tex, vec2 uv) {
-            // Layer A: primary scale
+            // Layer A: primary close-up limestone photo scale
             vec3 cA = texture(tex, uv).rgb;
-            // Layer B: rotated 37 deg, offset & slightly different irrational scale (breaks grid completely)
+            // Layer B: rotated 37 deg, offset & irrational scale (eliminates repeating grid across 26m cliffs)
             mat2 rot = mat2(0.7986, -0.6018, 0.6018, 0.7986);
-            vec2 uvB = (rot * uv) * 0.73 + vec2(0.41, 0.67);
+            vec2 uvB = (rot * uv) * 0.67 + vec2(0.41, 0.67);
             vec3 cB = texture(tex, uvB).rgb;
-            // Layer C: low-frequency blend mask so patches flow organically across meters
-            float m = smoothstep(0.28, 0.72, vnoise(uv * 0.85 + vec2(1.7, -2.3)));
-            vec3 mixed = mix(cA, cB, m);
-            // High-frequency crisp micro-detail layer keeps close-ups razor sharp
-            vec2 uvD = uv * 2.63 + vec2(0.19, 0.53);
+            // Layer C: low-frequency organic blend mask
+            float m = smoothstep(0.26, 0.74, vnoise(uv * 0.80 + vec2(1.7, -2.3)));
+            vec3 mixed = mix(cA, cB, m * 0.68);
+            // Layer D: high-frequency crisp mineral grain & micro-fissure overlay for close-up realism
+            vec2 uvD = uv * 2.85 + vec2(0.19, 0.53);
             float dLum = luma(texture(tex, uvD).rgb);
-            float detailBoost = clamp(0.86 + (dLum - 0.5) * 0.42, 0.68, 1.18);
+            float detailBoost = clamp(0.84 + (dLum - 0.5) * 0.52, 0.64, 1.24);
             return mixed * detailBoost;
         }
 
         void main() {
             vec3 geomN = normalize(vWorldNormal);
+            // True 3-axis triplanar weights eliminate UV stretching on vertical piers, arch corners, dihedrals & ledges!
+            vec3 triW = pow(abs(geomN) + vec3(0.0001), vec3(4.0));
+            triW /= (triW.x + triW.y + triW.z);
+
             vec2 uvXY = vWorldPos.xy * uTexTileScale;
-            vec3 primaryPhoto = sampleAntiTiled(uRockTex, uvXY);
-            if (abs(geomN.y) > 0.42) {
-                vec3 topSample = sampleAntiTiled(uRockTex, vWorldPos.xz * uTexTileScale * 0.94);
-                primaryPhoto = mix(primaryPhoto, topSample, clamp((abs(geomN.y) - 0.42) * 1.75, 0.0, 0.88));
+            vec2 uvXZ = vWorldPos.xz * (uTexTileScale * 0.94);
+            vec2 uvZY = vWorldPos.zy * (uTexTileScale * 0.98);
+
+            vec3 primaryPhoto =
+                sampleAntiTiled(uRockTex, uvXY) * triW.z +
+                sampleAntiTiled(uRockTex, uvXZ) * triW.y +
+                sampleAntiTiled(uRockTex, uvZY) * triW.x;
+
+            // Blend warm ochre karst relief photo lightly into overhangs & arch transition lips for authentic depth
+            float overhangMix = smoothstep(0.05, -0.55, geomN.y) * 0.55 +
+                smoothstep(0.55, 0.95, abs(geomN.x)) * 0.28;
+            if (overhangMix > 0.02) {
+                vec3 karstDetail =
+                    sampleAntiTiled(uRockMixTex, uvXY * 1.12 + vec2(0.27, 0.14)) * triW.z +
+                    sampleAntiTiled(uRockMixTex, uvXZ * 1.08 + vec2(0.19, 0.31)) * triW.y +
+                    sampleAntiTiled(uRockMixTex, uvZY * 1.12 + vec2(0.11, 0.23)) * triW.x;
+                primaryPhoto = mix(primaryPhoto, karstDetail, clamp(overhangMix, 0.0, 0.58));
             }
 
             // Coastal splash-zone / wet mineral band blend
@@ -123,7 +140,7 @@ object ClimbingShaders {
                 }
             }
 
-            // Macro geological strata, lichen & iron-oxide variation (breaks uniformity across 29 m!)
+            // Macro geological strata, lichen & iron-oxide variation (breaks uniformity across 26 m!)
             float nMacro1 = vnoise(vWorldPos.xy * 0.16 + vec2(3.1, 1.4));
             float nMacro2 = vnoise(vec2(vWorldPos.x * 0.09, vWorldPos.y * 0.42) + vec2(-2.2, 5.7));
             float strata = smoothstep(0.25, 0.78, nMacro2);
@@ -134,7 +151,7 @@ object ClimbingShaders {
             float lichenMask = smoothstep(0.68, 0.88, nMacro1) * smoothstep(0.05, 0.55, geomN.y + 0.32);
             macroTint = mix(macroTint, lichenTint, lichenMask * 0.35);
             // Large-scale brightness undulation so cliffs feel natural, never wallpapered
-            float macroShade = 0.86 + nMacro1 * 0.24;
+            float macroShade = 0.85 + nMacro1 * 0.25;
             baseRock = baseRock * uRockTint * macroTint * macroShade;
 
             float rockLum = luma(baseRock);
@@ -144,7 +161,7 @@ object ClimbingShaders {
             }
 
             // Crisp screen-space micro-relief bump from luminance derivatives
-            float bScale = uBumpStrength * 0.16;
+            float bScale = uBumpStrength * 0.21;
             vec3 dPosX = dFdx(vWorldPos);
             vec3 dPosY = dFdy(vWorldPos);
             float dLumX = dFdx(rockLum);
@@ -152,7 +169,7 @@ object ClimbingShaders {
             vec3 bumpGrad = (dPosX * dLumX + dPosY * dLumY);
             float gLen = length(bumpGrad);
             vec3 N = gLen > 1e-5
-                ? normalize(geomN - (bumpGrad / max(gLen, 0.015)) * clamp(gLen * bScale * 19.0, 0.0, 0.52))
+                ? normalize(geomN - (bumpGrad / max(gLen, 0.012)) * clamp(gLen * bScale * 22.0, 0.0, 0.62))
                 : geomN;
 
             // Live grip / chalk / edge curvature / baked directional cast shadow map
@@ -444,6 +461,13 @@ object ClimbingShaders {
                 float broadGlint = pow(max(dot(N, H), 1e-4), 24.0) * 0.22 * archShade;
                 diffuseLight = (hemi * 0.84 + sun * max(dot(N, L), 0.0) * 0.78) * archShade;
                 extraSpec = (skyRefl * fresnel * 0.72 + sun * (specGlint + broadGlint)) * (1.0 - totalFoam * 0.65);
+            } else if (uMaterialMode > 5.5) {
+                // Soft semi-transparent rock/chalk smoke dust wisps (ZERO hard cartoon sphere edges!)
+                float centerFade = pow(clamp(abs(dot(geomN, V)), 0.0, 1.0), 2.15);
+                float wisp = 0.58 + 0.42 * sin(vLocalPos.x * 4.8 + vLocalPos.y * 3.9 + uTime * 2.1) *
+                    cos(vLocalPos.z * 5.2 - vLocalPos.y * 4.3);
+                diffuseLight = hemi * 0.88 + sun * wrapDiff * 0.62;
+                outAlpha = clamp(uAlpha * centerFade * wisp, 0.0, 0.55);
             } else if (uMaterialMode > 4.5) {
                 // Lush Mediterranean foliage (leaf cluster UV bump, canopy AO, sunlit SSS translucency!)
                 vec3 leafTex = (uUseTex > 0.5) ? texture(uTex, vUv * uTexScale).rgb : vec3(0.75);
@@ -477,8 +501,8 @@ object ClimbingShaders {
             float specStr = (uMaterialMode > 0.5 && uMaterialMode < 3.5 || uMaterialMode > 4.5)
                 ? 0.04
                 : mix(0.72, 0.02, clamp(uRoughness, 0.0, 1.0));
-            float spec = pow(max(dot(N, H), 1e-4), specPow) * specStr * NdotL;
-            float rim = pow(max(1.0 - max(dot(N, V), 0.0), 1e-4), 3.4) * mix(0.24, 0.05, clamp(uRoughness, 0.0, 1.0));
+            float spec = (uMaterialMode > 5.5) ? 0.0 : pow(max(dot(N, H), 1e-4), specPow) * specStr * NdotL;
+            float rim = (uMaterialMode > 5.5) ? 0.0 : pow(max(1.0 - max(dot(N, V), 0.0), 1e-4), 3.4) * mix(0.24, 0.05, clamp(uRoughness, 0.0, 1.0));
 
             vec3 col = albedo * diffuseLight + extraSpec + sun * spec + vec3(0.84, 0.91, 0.98) * rim;
 

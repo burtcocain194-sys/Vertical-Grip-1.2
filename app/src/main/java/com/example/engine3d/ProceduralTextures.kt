@@ -373,51 +373,52 @@ class ProceduralTextureSet {
     }
 
     /**
-     * Off-white / cream sewn sport-climbing dogbone webbing (Bandschlinge) matching reference photo:
-     * fine longitudinal weave, 3 crisp dark navy/charcoal center stripes, and 4 stacked bar-tack stitches.
+     * Crisp white woven nylon sport-climbing dogbone webbing (Bandschlinge) matching reference photo Bild 4:
+     * fine bright-white textile weave with 5 vivid red horizontal bar-tack reinforcement stitching bars.
      */
     private fun genDogboneWebbing(width: Int, height: Int): Bitmap {
         val px = IntArray(width * height)
         for (y in 0 until height) {
             val v = y.toFloat() / height
-            val weaveY = sin(v * 92f * 2f * PI.toFloat()) * 0.5f + 0.5f
+            val weaveY = sin(v * 98f * 2f * PI.toFloat()) * 0.5f + 0.5f
             for (x in 0 until width) {
                 val u = x.toFloat() / width
-                // Wrap U symmetrically across both front (u=0.25) and back (u=0.75) faces of the sling tube!
+                // Wrap U symmetrically across both front (u=0.25) and back (u=0.75) faces of the sling tube
                 val faceU = abs(((u * 2f) % 1f) - 0.5f) * 2f // 0 at center of flat face, 1 at side edge
-                val weaveX = sin(u * 68f * 2f * PI.toFloat()) * 0.5f + 0.5f
-                val grain = (weaveX * 0.55f + weaveY * 0.45f - 0.5f) * 18f
+                val weaveX = sin(u * 74f * 2f * PI.toFloat()) * 0.5f + 0.5f
+                val grain = (weaveX * 0.55f + weaveY * 0.45f - 0.5f) * 14f
 
-                // Base off-white woven nylon webbing with slight shaded folded edges
-                val edgeShade = 1f - faceU * faceU * 0.16f
-                var r = (228f + grain) * edgeShade
-                var g = (224f + grain) * edgeShade
-                var b = (212f + grain) * edgeShade
+                // Pure crisp white woven nylon webbing with softly shaded folded side edges
+                val edgeShade = 1f - faceU * faceU * 0.14f
+                var r = (242f + grain) * edgeShade
+                var g = (241f + grain) * edgeShade
+                var b = (237f + grain) * edgeShade
 
-                // Three thin dark charcoal-navy longitudinal stripes down the center of each face
-                val sCenter = faceU < 0.032f
-                val sSide = faceU in 0.072f..0.106f
-                if (sCenter || sSide) {
-                    r = 38f + grain * 0.35f
-                    g = 43f + grain * 0.35f
-                    b = 54f + grain * 0.35f
+                // Subtle gray longitudinal selvage stitch lines along outer edges
+                if (faceU in 0.72f..0.78f && sin(v * 116f * 2f * PI.toFloat()) > 0.1f) {
+                    r *= 0.86f; g *= 0.86f; b *= 0.86f
                 }
 
-                // Four stacked dark black bar-tack reinforcement stitches across the lower-middle waist
-                val inBoxX = faceU < 0.44f
-                if (inBoxX) {
-                    val tackRows = (v in 0.24f..0.268f) || (v in 0.30f..0.328f) ||
-                        (v in 0.36f..0.388f) || (v in 0.42f..0.448f)
-                    val stitchThread = (sin(u * 110f * 2f * PI.toFloat()) > -0.35f)
-                    val sideBorder = faceU in 0.36f..0.42f && v in 0.23f..0.46f
-                    if ((tackRows && stitchThread) || sideBorder) {
-                        r = 24f; g = 26f; b = 32f
+                // Five stacked vivid RED horizontal bar-tack reinforcement stitch bars across the middle waist
+                if (faceU < 0.52f) {
+                    val bar0 = v in 0.255f..0.305f
+                    val bar1 = v in 0.355f..0.405f
+                    val bar2 = v in 0.455f..0.505f
+                    val bar3 = v in 0.555f..0.605f
+                    val bar4 = v in 0.655f..0.705f
+                    if (bar0 || bar1 || bar2 || bar3 || bar4) {
+                        val zigZag = sin(u * 132f * 2f * PI.toFloat() + if (v * 200f % 2f > 1f) 1.2f else 0f)
+                        if (zigZag > -0.58f) {
+                            r = 216f + grain * 0.4f
+                            g = 36f + grain * 0.25f
+                            b = 34f + grain * 0.25f
+                        }
                     }
                 }
 
                 // Subtle top/bottom sewn loop crease shadow
                 if (v < 0.08f || v > 0.92f) {
-                    r *= 0.88f; g *= 0.88f; b *= 0.88f
+                    r *= 0.87f; g *= 0.87f; b *= 0.87f
                 }
                 px[y * width + x] = rgb(r, g, b)
             }

@@ -17,93 +17,106 @@ import kotlin.math.sin
 internal object QuickdrawMeshBuilders {
 
     /**
-     * Sleek forged aluminum D-shaped carabiner frame centered around (0, 0, 0).
-     * Narrow elongated silhouette with broad smooth rope-bearing bottom basket and clean keylock nose.
+     * Compact forged aluminum carabiner frame (~9.6cm tall) matching reference photos:
+     * - Upper green carabiner: asymmetric offset-D with broader curved top bolt basket, tapered bottom sling slot, bottom hinge
+     * - Lower blue carabiner: sleek spine, top hinge lug right below keeper, broad rounded rope basket & catchless hook nose
      */
     fun buildCarabinerFrame(isLowerRopeBiner: Boolean): MeshData {
-        val wSpine = if (isLowerRopeBiner) -0.041f else -0.036f
-        val topW = if (isLowerRopeBiner) 0.035f else 0.031f
-        val botW = if (isLowerRopeBiner) 0.033f else 0.030f
-        val radius = if (isLowerRopeBiner) 0.0082f else 0.0072f
-        val topY = if (isLowerRopeBiner) 0.078f else 0.072f
-        val botY = if (isLowerRopeBiner) -0.078f else -0.072f
-
-        val pts = listOf(
-            // Hinge lug bottom-right (flush seat for gate pin)
-            Vec3(botW, -0.038f, 0f),
-            Vec3(botW, -0.048f, 0f),
-            // Deep smooth rope basket at bottom
-            Vec3(botW * 0.42f, botY + 0.006f, 0f),
-            Vec3(-0.010f, botY, 0f),
-            Vec3(wSpine * 0.78f, botY + 0.014f, 0f),
-            // Sleek rigid back spine (slightly recessed toward the center)
-            Vec3(wSpine, -0.030f, 0f),
-            Vec3(wSpine, 0.026f, 0f),
-            Vec3(wSpine * 0.78f, topY - 0.014f, 0f),
-            // Broad smooth top basket into keylock nose notch
-            Vec3(-0.008f, topY, 0f),
-            Vec3(topW * 0.56f, topY - 0.006f, 0f),
-            Vec3(topW, 0.049f, 0f),
-            Vec3(topW, 0.039f, 0f)
-        )
-        return MeshBuilders.buildSmoothRopeTube(
-            controlPoints = pts,
-            radius = radius,
-            radialSlices = 10,
-            subdivisionsPerSpan = 5,
-            uvRepeatPerMeter = 4f
-        )
-    }
-
-    /**
-     * Polished silver carabiner gate bar spanning strictly from hinge lug to keylock nose.
-     * Lower rope carabiner has the signature deep ergonomic inward bend from the photo.
-     */
-    fun buildCarabinerGate(isBent: Boolean): MeshData {
-        val pts = if (isBent) {
+        val radius = if (isLowerRopeBiner) 0.0050f else 0.0047f
+        val pts = if (isLowerRopeBiner) {
+            // Lower blue rope carabiner (~9.8cm tall, -0.049..+0.049) with TOP hinge at (0.024, +0.027)
             listOf(
-                Vec3(0.033f, -0.045f, 0f),
-                Vec3(0.034f, -0.031f, 0f),
-                Vec3(0.042f, -0.012f, 0f),
-                Vec3(0.047f,  0.006f, 0f),
-                Vec3(0.041f,  0.024f, 0f),
-                Vec3(0.036f,  0.037f, 0f),
-                Vec3(0.035f,  0.046f, 0f)
+                Vec3(0.024f,  0.025f, 0f),  // Top gate hinge lug
+                Vec3(0.024f,  0.031f, 0f),
+                Vec3(0.017f,  0.042f, 0f),
+                Vec3(0.004f,  0.049f, 0f),  // Compact rounded top slot inside white rubber keeper
+                Vec3(-0.011f, 0.046f, 0f),
+                Vec3(-0.023f, 0.032f, 0f),
+                Vec3(-0.026f, 0.012f, 0f),  // Straight rigid spine
+                Vec3(-0.026f,-0.014f, 0f),
+                Vec3(-0.022f,-0.034f, 0f),
+                Vec3(-0.011f,-0.046f, 0f),
+                Vec3(0.005f, -0.049f, 0f),  // Deep broad rounded rope basket bottom
+                Vec3(0.021f, -0.044f, 0f),
+                Vec3(0.030f, -0.032f, 0f),
+                Vec3(0.028f, -0.020f, 0f),  // Smooth outward hook curve into bottom keylock nose
+                Vec3(0.021f, -0.021f, 0f)
             )
         } else {
+            // Upper green bolt carabiner (~9.4cm tall, -0.047..+0.047) with BOTTOM hinge at (0.020, -0.025)
             listOf(
-                Vec3(0.030f, -0.044f, 0f),
-                Vec3(0.0305f, 0.000f, 0f),
-                Vec3(0.031f,  0.046f, 0f)
+                Vec3(0.020f, -0.023f, 0f),  // Bottom gate hinge lug
+                Vec3(0.020f, -0.029f, 0f),
+                Vec3(0.014f, -0.040f, 0f),
+                Vec3(0.002f, -0.047f, 0f),  // Narrower lower sling loop
+                Vec3(-0.014f,-0.043f, 0f),
+                Vec3(-0.023f,-0.028f, 0f),
+                Vec3(-0.025f,-0.005f, 0f),  // Straight spine
+                Vec3(-0.025f, 0.020f, 0f),
+                Vec3(-0.018f, 0.038f, 0f),
+                Vec3(-0.002f, 0.047f, 0f),  // Broader curved top bolt basket
+                Vec3(0.016f,  0.042f, 0f),
+                Vec3(0.026f,  0.029f, 0f),
+                Vec3(0.024f,  0.021f, 0f)   // Upper keylock nose
             )
         }
         return MeshBuilders.buildSmoothRopeTube(
             controlPoints = pts,
-            radius = if (isBent) 0.0068f else 0.0058f,
-            radialSlices = 9,
-            subdivisionsPerSpan = 5,
+            radius = radius,
+            radialSlices = 10,
+            subdivisionsPerSpan = 3,
             uvRepeatPerMeter = 4f
         )
     }
 
     /**
-     * Rounded stainless steel Bohrhaken eye sticking out smoothly from the hanger plate.
+     * Polished silver carabiner gate bar spanning strictly from hinge lug to keylock nose:
+     * - Straight gate (upper green biner): bottom hinge (0.020, -0.025) -> top nose (0.024, +0.022)
+     * - Curved bent wire gate (lower blue biner): TOP hinge (0.024, +0.027) -> bottom nose (0.021, -0.021)
+     */
+    fun buildCarabinerGate(isBent: Boolean): MeshData {
+        val pts = if (isBent) {
+            listOf(
+                Vec3(0.024f,  0.027f, 0f), // Top hinge pin (pivot side toward white dogbone)
+                Vec3(0.025f,  0.014f, 0f),
+                Vec3(0.028f,  0.001f, 0f), // Gentle ergonomic outward-curved bend
+                Vec3(0.026f, -0.011f, 0f),
+                Vec3(0.021f, -0.021f, 0f)  // Snaps cleanly into bottom keylock nose
+            )
+        } else {
+            listOf(
+                Vec3(0.020f, -0.025f, 0f), // Bottom hinge pin
+                Vec3(0.022f, -0.001f, 0f),
+                Vec3(0.024f,  0.022f, 0f)  // Upper keylock nose
+            )
+        }
+        return MeshBuilders.buildSmoothRopeTube(
+            controlPoints = pts,
+            radius = if (isBent) 0.0034f else 0.0038f,
+            radialSlices = 9,
+            subdivisionsPerSpan = 3,
+            uvRepeatPerMeter = 4f
+        )
+    }
+
+    /**
+     * Compact stainless steel Bohrhaken eye sticking out smoothly from the hanger plate.
      */
     fun buildBoltHangerEye(): MeshData {
         val pts = listOf(
-            Vec3(-0.024f, 0.006f, -0.002f),
-            Vec3(-0.026f, -0.010f, 0.028f),
-            Vec3(-0.015f, -0.016f, 0.050f),
-            Vec3(0.0f, -0.017f, 0.056f),
-            Vec3(0.015f, -0.016f, 0.050f),
-            Vec3(0.026f, -0.010f, 0.028f),
-            Vec3(0.024f, 0.006f, -0.002f)
+            Vec3(-0.018f, 0.004f, -0.002f),
+            Vec3(-0.019f,-0.008f,  0.020f),
+            Vec3(-0.011f,-0.012f,  0.036f),
+            Vec3(0.0f,   -0.013f,  0.041f),
+            Vec3(0.011f, -0.012f,  0.036f),
+            Vec3(0.019f, -0.008f,  0.020f),
+            Vec3(0.018f,  0.004f, -0.002f)
         )
         return MeshBuilders.buildSmoothRopeTube(
             controlPoints = pts,
-            radius = 0.0076f,
+            radius = 0.0058f,
             radialSlices = 10,
-            subdivisionsPerSpan = 5,
+            subdivisionsPerSpan = 4,
             uvRepeatPerMeter = 4f
         )
     }
@@ -116,16 +129,15 @@ internal object QuickdrawMeshBuilders {
     }
 
     /**
-     * Flat sewn nylon/Dyneema dogbone webbing sling (Bandschlinge) connecting upper and lower carabiners.
-     * Oriented along Y from -halfLen to +halfLen; U wraps symmetrically around front & back flat faces
-     * so ProceduralTextureSet.dogboneSling displays crisp 3 center stripes and 4 black bar-tacks!
+     * Compact 10cm flat sewn nylon/Dyneema dogbone webbing sling (Bandschlinge) connecting upper and lower carabiners:
+     * tapers wider across the middle bartack zone and narrows cleanly at top/bottom loops.
      */
     fun buildDogboneSling(
-        halfLength: Float = 0.072f,
-        maxHalfWidth: Float = 0.0175f,
-        minHalfWidth: Float = 0.0148f,
-        halfThickness: Float = 0.0044f,
-        lengthSteps: Int = 8,
+        halfLength: Float = 0.050f,
+        maxHalfWidth: Float = 0.0132f,
+        minHalfWidth: Float = 0.0098f,
+        halfThickness: Float = 0.0032f,
+        lengthSteps: Int = 10,
         ringSlices: Int = 14
     ): MeshData {
         val stride = MeshBuilders.STRIDE_FLOATS
@@ -137,11 +149,10 @@ internal object QuickdrawMeshBuilders {
         for (i in 0..lengthSteps) {
             val u = i.toFloat() / lengthSteps
             val y = -halfLength + u * (halfLength * 2f)
-            // Subtle realistic flat strap pinch near bottom carabiner keeper & gentle waist
-            val endTaper = kotlin.math.sqrt((1f - (u * 2f - 1f) * (u * 2f - 1f) * 0.22f).coerceAtLeast(0.08f))
-            val waist = 1f - kotlin.math.sin(u * PI).toFloat() * ((maxHalfWidth - minHalfWidth) / maxHalfWidth)
-            val rx = maxHalfWidth * waist * endTaper
-            val rz = halfThickness * (0.94f + 0.12f * (1f - kotlin.math.abs(u * 2f - 1f)))
+            // Classic dogbone silhouette from photo: slightly wider sewn center over 5 red bartacks, narrower ends
+            val midBulge = kotlin.math.sin(u * PI).toFloat()
+            val rx = minHalfWidth + (maxHalfWidth - minHalfWidth) * midBulge
+            val rz = halfThickness * (0.94f + 0.14f * midBulge)
 
             for (j in 0..ringSlices) {
                 val theta = (2.0 * PI * j / ringSlices).toFloat()
@@ -158,7 +169,6 @@ internal object QuickdrawMeshBuilders {
                 verts[vi++] = n.x
                 verts[vi++] = n.y
                 verts[vi++] = n.z
-                // Offset U by 0.25 so flat front (+Z) & back (-Z) sit cleanly on the stripes/bar-tacks!
                 verts[vi++] = j.toFloat() / ringSlices
                 verts[vi++] = u
             }

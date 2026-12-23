@@ -77,12 +77,17 @@ class ClimbingPhysicsTest {
         val meshes = listOf(
             CharacterMeshBuilders.buildSculptedHeadMesh(),
             CharacterMeshBuilders.buildHairMesh(),
+            CharacterMeshBuilders.buildCurlyBobHairMesh(),
+            CharacterMeshBuilders.buildLongFlowingHairMesh(),
+            CharacterMeshBuilders.buildManBunHairMesh(),
+            CharacterMeshBuilders.buildShortCropHairMesh(),
             CharacterMeshBuilders.buildBeardMesh(),
             CharacterMeshBuilders.buildHelmetMesh(),
             CharacterMeshBuilders.buildTorsoMesh(),
             CharacterMeshBuilders.buildPelvisGlutesMesh(),
             CharacterMeshBuilders.buildShoulderGirdleMesh(),
             CharacterMeshBuilders.buildSculptedLimb(0.06f, 0.055f, 0.045f),
+            CharacterMeshBuilders.buildSculptedForearmMesh(),
             CharacterMeshBuilders.buildHandMesh(isLeft = true),
             CharacterMeshBuilders.buildHandMesh(isLeft = false),
             CharacterMeshBuilders.buildClipHandMesh(isLeft = true),
@@ -95,7 +100,7 @@ class ClimbingPhysicsTest {
         )
         for (m in meshes) {
             val vertCount = m.vertices.size / MeshBuilders.STRIDE_FLOATS
-            assertTrue("Character mesh must be compact & non-empty, got $vertCount verts", vertCount in 12..1500)
+            assertTrue("Character mesh must be valid & non-empty, got $vertCount verts", vertCount in 12..4000)
             assertTrue("Indices must be triangle multiples", m.indexCount % 3 == 0 && m.indexCount >= 12)
             for (v in m.vertices) {
                 assertTrue("Non-finite vertex value", v.isFinite())

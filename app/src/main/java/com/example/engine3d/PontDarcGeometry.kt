@@ -305,17 +305,50 @@ object PontDarcGeometry {
             }
         }
 
-        // Front & Back face primitive vertex/index buffers (zero boxing, zero GC!)
-        val maxFaceVerts = stride * (rows + 1) * 2
+        // Helper: sample exact front/back Z smoothly at any (x, y)
+        fun sampleFrontZ(x: Float, y: Float): Float = field.surfaceZ(x, y)
+        fun sampleBackZ(x: Float, y: Float): Float {
+            val fz = field.surfaceZ(x, y)
+            val thick = bridgeThickness(x, y, side)
+            val backRelief = geologicalReliefZ(WORLD_WIDTH - x, y, otherSide) -
+                geologicalReliefZ(x, y, side) * 0.45f
+            return minOf(fz - thick - backRelief * 0.42f, fz - 3.6f)
+        }
+
+        // Helper: project an out-of-bounds vertex smoothly onto the exact arch rim or crest curve
+        fun projectToSolid(x: Float, y: Float): Pair<Float, Float> {
+            var px = x
+            var py = y
+            val top = crestY(px, side)
+            if (py > top) py = top
+            val ceil = archCeilingY(px, side)
+            if (ceil > 0f && py < ceil) {
+                val cx = toCanonicalX(px, side)
+                val distCenter = abs(cx - ARCH_CENTER_X_SOUTH)
+                if (distCenter > ARCH_HALF_SPAN * 0.84f && py < 2.8f) {
+                    // Near the steep lower piers, snap horizontally to the exact arch foot rim
+                    val targetCanonX = if (cx < ARCH_CENTER_X_SOUTH) ARCH_LEFT_FOOT_SOUTH else ARCH_RIGHT_FOOT_SOUTH
+                    px = if (side == ArchSide.SOUTH) targetCanonX else (WORLD_WIDTH - targetCanonX)
+                    val newCeil = archCeilingY(px, side)
+                    if (newCeil > 0f && py < newCeil) py = newCeil
+                } else {
+                    py = ceil
+                }
+            }
+            return px to py
+        }
+
+        // Front & Back face primitive vertex/index buffers (generous headroom for boundary quads, capped safely < 32767)
+        val maxFaceVerts = stride * (rows + 1) * 2 + 4096
         val faceVerts = FloatArray(maxFaceVerts * 8)
         var fvLen = 0
-        val faceInds = ShortArray(cols * rows * 12)
+        val faceInds = ShortArray(cols * rows * 12 + 6144)
         var fiLen = 0
 
         val frontIdxMap = IntArray(stride * (rows + 1)) { -1 }
         val backIdxMap = IntArray(stride * (rows + 1)) { -1 }
 
-        // Only emit vertices used by at least one solid quad so we stay well inside Short index limit!
+        // Mark interior solid quads (all 4 corners strictly solid)
         val vertexUsed = BooleanArray(stride * (rows + 1))
         for (r in 0 until rows) {
             for (c in 0 until cols) {
@@ -323,19 +356,13 @@ object PontDarcGeometry {
                 val i1 = i0 + 1
                 val i2 = i0 + stride
                 val i3 = i2 + 1
-                // Keep quad if at least 3 corners are solid, snapping hole-edge corners onto exact arch border!
-                val count = (if (solid[i0]) 1 else 0) + (if (solid[i1]) 1 else 0) +
-                    (if (solid[i2]) 1 else 0) + (if (solid[i3]) 1 else 0)
-                if (count >= 3 && !(isInsideArchHole(posX[i0], posY[i0], side) && isInsideArchHole(posX[i3], posY[i3], side))) {
-                    // Snap any slightly-out-of-bounds vertex smoothly onto arch ceiling / crest? Better: emit crisp solid quads only
-                    if (solid[i0] && solid[i1] && solid[i2] && solid[i3]) {
-                        vertexUsed[i0] = true; vertexUsed[i1] = true; vertexUsed[i2] = true; vertexUsed[i3] = true
-                    }
+                if (solid[i0] && solid[i1] && solid[i2] && solid[i3]) {
+                    vertexUsed[i0] = true; vertexUsed[i1] = true; vertexUsed[i2] = true; vertexUsed[i3] = true
                 }
             }
         }
 
-        // Front face vertices
+        // Front face interior vertices
         var nextV = 0
         for (r in 0..rows) {
             for (c in 0..cols) {
@@ -352,9 +379,15 @@ object PontDarcGeometry {
             }
         }
 
-        // Back face vertices (facing -Z!)
+        // Back face interior vertices (facing -Z!)
         val dxWorld = (xMax - xMin) / cols
         val dyWorld = (yMax - yMin) / rows
+        fun sampleBackNormal(x: Float, y: Float): Vec3 {
+            val eps = 0.16f
+            val dzdx = (sampleBackZ(x + eps, y) - sampleBackZ(x - eps, y)) / (2f * eps)
+            val dzdy = (sampleBackZ(x, y + eps) - sampleBackZ(x, y - eps)) / (2f * eps)
+            return Vec3(dzdx, dzdy, -1f).normalized()
+        }
         for (r in 0..rows) {
             for (c in 0..cols) {
                 val idx = r * stride + c
@@ -376,7 +409,16 @@ object PontDarcGeometry {
             }
         }
 
-        // Emit front & back triangles
+        fun addFaceVert(x: Float, y: Float, z: Float, n: Vec3): Short {
+            val id = nextV++
+            faceVerts[fvLen++] = x; faceVerts[fvLen++] = y; faceVerts[fvLen++] = z
+            faceVerts[fvLen++] = n.x; faceVerts[fvLen++] = n.y; faceVerts[fvLen++] = n.z
+            faceVerts[fvLen++] = (x / WORLD_WIDTH).coerceIn(0f, 1f)
+            faceVerts[fvLen++] = (y / WORLD_HEIGHT).coerceIn(0f, 1f)
+            return id.toShort()
+        }
+
+        // Emit interior + boundary-projected front & back triangles (ZERO stair-stepping!)
         for (r in 0 until rows) {
             for (c in 0 until cols) {
                 val i0 = r * stride + c
@@ -388,19 +430,57 @@ object PontDarcGeometry {
                 if (f0 >= 0 && f1 >= 0 && f2 >= 0 && f3 >= 0) {
                     faceInds[fiLen++] = f0.toShort(); faceInds[fiLen++] = f1.toShort(); faceInds[fiLen++] = f2.toShort()
                     faceInds[fiLen++] = f1.toShort(); faceInds[fiLen++] = f3.toShort(); faceInds[fiLen++] = f2.toShort()
-                }
-                val b0 = backIdxMap[i0]; val b1 = backIdxMap[i1]
-                val b2 = backIdxMap[i2]; val b3 = backIdxMap[i3]
-                if (b0 >= 0 && b1 >= 0 && b2 >= 0 && b3 >= 0) {
-                    // Reversed winding so back face normals point outward toward -Z!
-                    faceInds[fiLen++] = b0.toShort(); faceInds[fiLen++] = b2.toShort(); faceInds[fiLen++] = b1.toShort()
-                    faceInds[fiLen++] = b1.toShort(); faceInds[fiLen++] = b2.toShort(); faceInds[fiLen++] = b3.toShort()
+                    val b0 = backIdxMap[i0]; val b1 = backIdxMap[i1]
+                    val b2 = backIdxMap[i2]; val b3 = backIdxMap[i3]
+                    if (b0 >= 0 && b1 >= 0 && b2 >= 0 && b3 >= 0) {
+                        faceInds[fiLen++] = b0.toShort(); faceInds[fiLen++] = b2.toShort(); faceInds[fiLen++] = b1.toShort()
+                        faceInds[fiLen++] = b1.toShort(); faceInds[fiLen++] = b2.toShort(); faceInds[fiLen++] = b3.toShort()
+                    }
+                } else {
+                    // Straddling border quad along arch opening or skyline crest: project cleanly to exact boundary!
+                    val solidCount = (if (solid[i0]) 1 else 0) + (if (solid[i1]) 1 else 0) +
+                        (if (solid[i2]) 1 else 0) + (if (solid[i3]) 1 else 0)
+                    if (solidCount in 1..3 && nextV + 8 < 32400 && fvLen + 64 < faceVerts.size && fiLen + 12 < faceInds.size) {
+                        val (x0, y0) = projectToSolid(posX[i0], posY[i0])
+                        val (x1, y1) = projectToSolid(posX[i1], posY[i1])
+                        val (x2, y2) = projectToSolid(posX[i2], posY[i2])
+                        val (x3, y3) = projectToSolid(posX[i3], posY[i3])
+                        val area1 = abs((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0))
+                        val area2 = abs((x3 - x1) * (y2 - y1) - (y3 - y1) * (x2 - x1))
+                        if (area1 > 1e-4f || area2 > 1e-4f) {
+                            val pf0 = addFaceVert(x0, y0, sampleFrontZ(x0, y0), field.surfaceNormal(x0, y0))
+                            val pf1 = addFaceVert(x1, y1, sampleFrontZ(x1, y1), field.surfaceNormal(x1, y1))
+                            val pf2 = addFaceVert(x2, y2, sampleFrontZ(x2, y2), field.surfaceNormal(x2, y2))
+                            val pf3 = addFaceVert(x3, y3, sampleFrontZ(x3, y3), field.surfaceNormal(x3, y3))
+                            if (area1 > 1e-4f) {
+                                faceInds[fiLen++] = pf0; faceInds[fiLen++] = pf1; faceInds[fiLen++] = pf2
+                            }
+                            if (area2 > 1e-4f) {
+                                faceInds[fiLen++] = pf1; faceInds[fiLen++] = pf3; faceInds[fiLen++] = pf2
+                            }
+                            val pb0 = addFaceVert(x0, y0, sampleBackZ(x0, y0), sampleBackNormal(x0, y0))
+                            val pb1 = addFaceVert(x1, y1, sampleBackZ(x1, y1), sampleBackNormal(x1, y1))
+                            val pb2 = addFaceVert(x2, y2, sampleBackZ(x2, y2), sampleBackNormal(x2, y2))
+                            val pb3 = addFaceVert(x3, y3, sampleBackZ(x3, y3), sampleBackNormal(x3, y3))
+                            if (area1 > 1e-4f) {
+                                faceInds[fiLen++] = pb0; faceInds[fiLen++] = pb2; faceInds[fiLen++] = pb1
+                            }
+                            if (area2 > 1e-4f) {
+                                faceInds[fiLen++] = pb1; faceInds[fiLen++] = pb2; faceInds[fiLen++] = pb3
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // --- Smooth Volumetric Inner Arch Vault (Soffit) + Top Crest + Side Caps ---
-        val maxSoffitQuads = 72 * 14 + 76 * 8 + 24 * 2 + 32
+        // --- Smooth Volumetric Inner Arch Vault (Soffit) + Top Crest + Side Caps (100% FLUSH!) ---
+        val archSegs = 96
+        val depthSegs = 16
+        val crestSegs = 96
+        val crestDepthSegs = 10
+        val sideRows = 28
+        val maxSoffitQuads = archSegs * depthSegs + crestSegs * crestDepthSegs + sideRows * 2 + 32
         val soffitVerts = FloatArray(maxSoffitQuads * 4 * 8)
         var svLen = 0
         val soffitInds = ShortArray(maxSoffitQuads * 6)
@@ -423,19 +503,7 @@ object PontDarcGeometry {
             sNext += 4
         }
 
-        // Helper: sample exact front/back Z smoothly at any (x, y)
-        fun sampleFrontZ(x: Float, y: Float): Float = field.surfaceZ(x, y)
-        fun sampleBackZ(x: Float, y: Float): Float {
-            val fz = field.surfaceZ(x, y)
-            val thick = bridgeThickness(x, y, side)
-            val backRelief = geologicalReliefZ(WORLD_WIDTH - x, y, otherSide) -
-                geologicalReliefZ(x, y, side) * 0.45f
-            return minOf(fz - thick - backRelief * 0.42f, fz - 3.6f)
-        }
-
-        // 1. High-resolution curved Inner Arch Vault (Soffit) — parametrized smoothly from left water foot to right water foot!
-        val archSegs = 72
-        val depthSegs = 14
+        // 1. Flush, high-resolution curved Inner Arch Vault (Soffit) with smooth continuous normals!
         val cx0 = archCenterX(side)
         val archPtsX = FloatArray(archSegs + 1)
         val archPtsY = FloatArray(archSegs + 1)
@@ -443,11 +511,9 @@ object PontDarcGeometry {
         for (i in 0..archSegs) {
             val t = i.toFloat() / archSegs
             val theta = PI.toFloat() * (1f - t) // PI (left foot) -> 0 (right foot)
-            val rx = ARCH_HALF_SPAN
-            val x = cx0 + cos(theta) * rx
-            // Slight overlap up into the solid bridge border so there is ZERO crack/seam!
+            val x = cx0 + cos(theta) * ARCH_HALF_SPAN
             val ceil = archCeilingY(x, side).coerceAtLeast(0f)
-            val y = if (i == 0 || i == archSegs) -0.45f else (ceil + 0.30f)
+            val y = if (i == 0 || i == archSegs) -0.35f else ceil
             archPtsX[i] = x
             archPtsY[i] = y
             if (i > 0) {
@@ -457,99 +523,121 @@ object PontDarcGeometry {
             }
         }
 
-        for (i in 0 until archSegs) {
-            val x0 = archPtsX[i]; val y0 = archPtsY[i]
-            val x1 = archPtsX[i + 1]; val y1 = archPtsY[i + 1]
-            // Tangent along arch curve -> inward normal points INTO the tunnel opening (downward/inward!)
-            val tx = x1 - x0; val ty = y1 - y0
+        // Precompute smooth vertex-averaged inward normals along arch vault grid
+        val vGrid = Array(archSegs + 1) { Array(depthSegs + 1) { Vec3(0f, 0f, 0f) } }
+        val vGridN = Array(archSegs + 1) { Array(depthSegs + 1) { Vec3(0f, 0f, 0f) } }
+        val vGridV = Array(archSegs + 1) { FloatArray(depthSegs + 1) }
+
+        for (i in 0..archSegs) {
+            val x = archPtsX[i]
+            val y = archPtsY[i]
+            val ip = (i + 1).coerceAtMost(archSegs)
+            val im = (i - 1).coerceAtLeast(0)
+            val tx = archPtsX[ip] - archPtsX[im]
+            val ty = archPtsY[ip] - archPtsY[im]
             val nIn = Vec3(ty, -tx, 0f).normalized()
-            val zF0 = sampleFrontZ(x0, y0.coerceAtLeast(0f)) + 0.14f
-            val zB0 = sampleBackZ(x0, y0.coerceAtLeast(0f)) - 0.14f
-            val zF1 = sampleFrontZ(x1, y1.coerceAtLeast(0f)) + 0.14f
-            val zB1 = sampleBackZ(x1, y1.coerceAtLeast(0f)) - 0.14f
-
-            val u0 = archArcU[i]
-            val u1 = archArcU[i + 1]
-            val spanDepth = abs(zF0 - zB0).coerceAtLeast(4f) * 0.24f
-
+            val zF = sampleFrontZ(x, y.coerceAtLeast(0f))
+            val zB = sampleBackZ(x, y.coerceAtLeast(0f))
+            val spanDepth = abs(zF - zB).coerceAtLeast(4f) * 0.24f
+            for (d in 0..depthSegs) {
+                val s = d.toFloat() / depthSegs
+                val archBell = sin(s * PI.toFloat())
+                // Smooth organic barrel ribbing that fades to EXACTLY 0 at front (s=0) & back (s=1) rims!
+                val rib = (sin(i * 0.65f + s * 5.2f) * 0.22f + 0.18f) * archBell
+                val z = zF + (zB - zF) * s
+                vGrid[i][d] = Vec3(x, y, z) + nIn * (-rib)
+                vGridV[i][d] = s * spanDepth
+            }
+        }
+        // Accumulate smooth normals across vault quads
+        for (i in 0 until archSegs) {
             for (d in 0 until depthSegs) {
-                val s0 = d.toFloat() / depthSegs
-                val s1 = (d + 1).toFloat() / depthSegs
-                // Barrel-vault organic rock ribbing inside the tunnel (echoes IMG_5a13b32d & IMG_478d2aee!)
-                val archBell0 = sin(s0 * PI.toFloat())
-                val archBell1 = sin(s1 * PI.toFloat())
-                val rib0 = sin(i * 0.85f + s0 * 5.6f) * 0.26f * archBell0 + 0.24f * archBell0
-                val rib1 = sin((i + 1) * 0.85f + s0 * 5.6f) * 0.26f * archBell0 + 0.24f * archBell0
-                val rib2 = sin(i * 0.85f + s1 * 5.6f) * 0.26f * archBell1 + 0.24f * archBell1
-                val rib3 = sin((i + 1) * 0.85f + s1 * 5.6f) * 0.26f * archBell1 + 0.24f * archBell1
-
-                val z00 = zF0 + (zB0 - zF0) * s0
-                val z10 = zF1 + (zB1 - zF1) * s0
-                val z01 = zF0 + (zB0 - zF0) * s1
-                val z11 = zF1 + (zB1 - zF1) * s1
-
-                // Bow tunnel ceiling gently upward in the middle for authentic carved cavern feel!
-                val p00 = Vec3(x0, y0, z00) + nIn * (-rib0)
-                val p10 = Vec3(x1, y1, z10) + nIn * (-rib1)
-                val p01 = Vec3(x0, y0, z01) + nIn * (-rib2)
-                val p11 = Vec3(x1, y1, z11) + nIn * (-rib3)
-
-                // Winding: CCW when viewed from INSIDE the arch opening looking up at the ceiling
-                val edgeN = ((p10 - p00).cross(p01 - p00)).normalized()
-                // Guarantee normal faces inward toward the tunnel axis (cx0, 0.5)
-                val toCenter = Vec3(cx0 - (x0 + x1) * 0.5f, 1.0f - (y0 + y1) * 0.5f, 0f)
-                val finalN = if (edgeN.dot(toCenter) >= 0f) edgeN else (edgeN * -1f)
-                val v0 = s0 * spanDepth
-                val v1 = s1 * spanDepth
-                if (edgeN.dot(toCenter) >= 0f) {
-                    addQuadStrip(p00, p10, p01, p11, finalN, finalN, finalN, finalN, u0, v0, u1, v1)
-                } else {
-                    addQuadStrip(p01, p11, p00, p10, finalN, finalN, finalN, finalN, u0, v1, u1, v0)
-                }
+                val p00 = vGrid[i][d]
+                val p10 = vGrid[i + 1][d]
+                val p01 = vGrid[i][d + 1]
+                val p11 = vGrid[i + 1][d + 1]
+                var fn = (p10 - p00).cross(p01 - p00)
+                val toCenter = Vec3(cx0 - (p00.x + p11.x) * 0.5f, 1.0f - (p00.y + p11.y) * 0.5f, 0f)
+                if (fn.dot(toCenter) < 0f) fn = fn * -1f
+                vGridN[i][d] = vGridN[i][d] + fn
+                vGridN[i + 1][d] = vGridN[i + 1][d] + fn
+                vGridN[i][d + 1] = vGridN[i][d + 1] + fn
+                vGridN[i + 1][d + 1] = vGridN[i + 1][d + 1] + fn
+            }
+        }
+        // Blend front/back rim normals slightly toward face normals for a silky transition around the arch edge!
+        for (i in 0..archSegs) {
+            val fNorm = field.surfaceNormal(archPtsX[i], archPtsY[i].coerceAtLeast(0f))
+            val bNorm = sampleBackNormal(archPtsX[i], archPtsY[i].coerceAtLeast(0f))
+            val rim0 = if (vGridN[i][0].length() > 1e-5f) vGridN[i][0].normalized() else Vec3(0f, -1f, 0f)
+            val rim1 = if (vGridN[i][depthSegs].length() > 1e-5f) vGridN[i][depthSegs].normalized() else Vec3(0f, -1f, 0f)
+            vGridN[i][0] = (rim0 * 0.72f + fNorm * 0.28f).normalized()
+            vGridN[i][depthSegs] = (rim1 * 0.72f + bNorm * 0.28f).normalized()
+            for (d in 1 until depthSegs) {
+                vGridN[i][d] = if (vGridN[i][d].length() > 1e-5f) vGridN[i][d].normalized() else Vec3(0f, -1f, 0f)
+            }
+        }
+        for (i in 0 until archSegs) {
+            for (d in 0 until depthSegs) {
+                addQuadStrip(
+                    vGrid[i][d], vGrid[i + 1][d], vGrid[i][d + 1], vGrid[i + 1][d + 1],
+                    vGridN[i][d], vGridN[i + 1][d], vGridN[i][d + 1], vGridN[i + 1][d + 1],
+                    archArcU[i], vGridV[i][d], archArcU[i + 1], vGridV[i + 1][d + 1]
+                )
             }
         }
 
-        // 2. Sculpted Top Bridge Crest Cap (true cross-product normals + arc-length UVs!)
-        val crestSegs = 76
-        val crestDepthSegs = 8
+        // 2. Flush Sculpted Top Bridge Crest Cap (exact crestY(x) at s=0 & s=1, zero overhang!)
+        val cGrid = Array(crestSegs + 1) { Array(crestDepthSegs + 1) { Vec3(0f, 0f, 0f) } }
+        val cGridN = Array(crestSegs + 1) { Array(crestDepthSegs + 1) { Vec3(0f, 1f, 0f) } }
+        val cGridV = Array(crestSegs + 1) { FloatArray(crestDepthSegs + 1) }
+        for (i in 0..crestSegs) {
+            val x = xMin + (i.toFloat() / crestSegs) * (xMax - xMin)
+            val y = crestY(x, side)
+            val zF = sampleFrontZ(x, y)
+            val zB = sampleBackZ(x, y)
+            val depthSpan = abs(zF - zB).coerceAtLeast(3.5f) * 0.22f
+            for (d in 0..crestDepthSegs) {
+                val s = d.toFloat() / crestDepthSegs
+                val bell = sin(s * PI.toFloat())
+                val dome = bell * 0.68f + sin(x * 0.85f + s * 3.1f) * 0.09f * bell
+                cGrid[i][d] = Vec3(x, y + dome, zF + (zB - zF) * s)
+                cGridV[i][d] = s * depthSpan
+            }
+        }
         for (i in 0 until crestSegs) {
-            val x0 = xMin + (i.toFloat() / crestSegs) * (xMax - xMin)
-            val x1 = xMin + ((i + 1).toFloat() / crestSegs) * (xMax - xMin)
-            val y0 = crestY(x0, side) - 0.16f
-            val y1 = crestY(x1, side) - 0.16f
-            val zF0 = sampleFrontZ(x0, y0)
-            val zB0 = sampleBackZ(x0, y0)
-            val zF1 = sampleFrontZ(x1, y1)
-            val zB1 = sampleBackZ(x1, y1)
-
-            val u0 = x0 * 0.24f
-            val u1 = x1 * 0.24f
-            val depthSpan = abs(zF0 - zB0).coerceAtLeast(3.5f) * 0.22f
             for (d in 0 until crestDepthSegs) {
-                val s0 = d.toFloat() / crestDepthSegs
-                val s1 = (d + 1).toFloat() / crestDepthSegs
-                val dome0 = sin(s0 * PI.toFloat()) * 0.78f + sin(x0 * 0.9f + s0 * 3.1f) * 0.10f * sin(s0 * PI.toFloat())
-                val dome1 = sin(s1 * PI.toFloat()) * 0.78f + sin(x0 * 0.9f + s1 * 3.1f) * 0.10f * sin(s1 * PI.toFloat())
-                val dome0r = sin(s0 * PI.toFloat()) * 0.78f + sin(x1 * 0.9f + s0 * 3.1f) * 0.10f * sin(s0 * PI.toFloat())
-                val dome1r = sin(s1 * PI.toFloat()) * 0.78f + sin(x1 * 0.9f + s1 * 3.1f) * 0.10f * sin(s1 * PI.toFloat())
-                val p00 = Vec3(x0, y0 + dome0, zF0 + (zB0 - zF0) * s0)
-                val p10 = Vec3(x1, y1 + dome0r, zF1 + (zB1 - zF1) * s0)
-                val p01 = Vec3(x0, y0 + dome1, zF0 + (zB0 - zF0) * s1)
-                val p11 = Vec3(x1, y1 + dome1r, zF1 + (zB1 - zF1) * s1)
-                var n = (p10 - p00).cross(p01 - p00).normalized()
+                val p00 = cGrid[i][d]; val p10 = cGrid[i + 1][d]
+                val p01 = cGrid[i][d + 1]; val p11 = cGrid[i + 1][d + 1]
+                var n = (p10 - p00).cross(p01 - p00)
                 if (n.y < 0f) n = n * -1f
-                val v0 = s0 * depthSpan
-                val v1 = s1 * depthSpan
-                addQuadStrip(p00, p10, p01, p11, n, n, n, n, u0, v0, u1, v1)
+                cGridN[i][d] = cGridN[i][d] + n
+                cGridN[i + 1][d] = cGridN[i + 1][d] + n
+                cGridN[i][d + 1] = cGridN[i][d + 1] + n
+                cGridN[i + 1][d + 1] = cGridN[i + 1][d + 1] + n
+            }
+        }
+        for (i in 0..crestSegs) {
+            for (d in 0..crestDepthSegs) {
+                cGridN[i][d] = if (cGridN[i][d].length() > 1e-5f) cGridN[i][d].normalized() else Vec3(0f, 1f, 0f)
+            }
+        }
+        for (i in 0 until crestSegs) {
+            val u0 = cGrid[i][0].x * 0.24f
+            val u1 = cGrid[i + 1][0].x * 0.24f
+            for (d in 0 until crestDepthSegs) {
+                addQuadStrip(
+                    cGrid[i][d], cGrid[i + 1][d], cGrid[i][d + 1], cGrid[i + 1][d + 1],
+                    cGridN[i][d], cGridN[i + 1][d], cGridN[i][d + 1], cGridN[i + 1][d + 1],
+                    u0, cGridV[i][d], u1, cGridV[i + 1][d + 1]
+                )
             }
         }
 
-        // 3. Left & Right Outer Cliff End Caps (so rotating 180° around the arch never reveals an open back edge!)
-        val sideRows = 24
+        // 3. Flush Left & Right Outer Cliff End Caps
         for (r in 0 until sideRows) {
             val f0 = r.toFloat() / sideRows
             val f1 = (r + 1).toFloat() / sideRows
-            // Left cap (x = xMin)
             val lyMax = crestY(xMin, side)
             val ly0 = yMin + f0 * (lyMax - yMin)
             val ly1 = yMin + f1 * (lyMax - yMin)
@@ -559,9 +647,8 @@ object PontDarcGeometry {
             addQuadStrip(
                 Vec3(xMin, ly0, lzB0), Vec3(xMin, ly0, lzF0),
                 Vec3(xMin, ly1, lzB1), Vec3(xMin, ly1, lzF1),
-                nL, nL, nL, nL, 0f, ly0 * 0.25f, 1.5f, ly1 * 0.25f
+                nL, nL, nL, nL, 0f, ly0 * 0.25f, abs(lzF0 - lzB0) * 0.24f, ly1 * 0.25f
             )
-            // Right cap (x = xMax)
             val ryMax = crestY(xMax, side)
             val ry0 = yMin + f0 * (ryMax - yMin)
             val ry1 = yMin + f1 * (ryMax - yMin)
@@ -571,7 +658,7 @@ object PontDarcGeometry {
             addQuadStrip(
                 Vec3(xMax, ry0, rzF0), Vec3(xMax, ry0, rzB0),
                 Vec3(xMax, ry1, rzF1), Vec3(xMax, ry1, rzB1),
-                nR, nR, nR, nR, 0f, ry0 * 0.25f, 1.5f, ry1 * 0.25f
+                nR, nR, nR, nR, 0f, ry0 * 0.25f, abs(rzF0 - rzB0) * 0.24f, ry1 * 0.25f
             )
         }
 

@@ -87,7 +87,8 @@ fun MainMenuScreen(
     routeRecords: Map<String, RouteRecord>,
     onSelectCharacter: (String) -> Unit,
     onOpenCrag: (String) -> Unit,
-    onOpenGuide: () -> Unit
+    onOpenGuide: () -> Unit,
+    onOpenLookDev: () -> Unit = {}
 ) {
     val characters = CareerCatalog.characters
     val activeCharacter = remember(selectedCharacterId) { CareerCatalog.characterById(selectedCharacterId) }
@@ -161,7 +162,7 @@ fun MainMenuScreen(
                         title = "Charakter"
                     )
 
-                    // 2x2 grid of climber cards
+                    // 2x2 + featured 5th character grid (Elena Pro-Alpin)
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         characters.chunked(2).forEach { rowChars ->
                             Row(
@@ -181,6 +182,9 @@ fun MainMenuScreen(
                                             .testTag("character_card_${character.id}")
                                     )
                                 }
+                                if (rowChars.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
                             }
                         }
                     }
@@ -190,6 +194,51 @@ fun MainMenuScreen(
                         character = activeCharacter,
                         skills = activeSkills
                     )
+
+                    // Direct entry to 360° PBR & Hair-Card Look-Dev Prototype Viewer
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = SlateCard,
+                        border = BorderStroke(1.dp, SafetyOrange.copy(alpha = 0.65f)),
+                        onClick = onOpenLookDev,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .testTag("open_lookdev_button")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Person,
+                                contentDescription = null,
+                                tint = SafetyOrange,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "3D-Vorschau · Elena (Pro-Alpin)",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = ChalkWhite
+                                )
+                                Text(
+                                    text = "360°, fester Zopf, Überhang/Platte & Wand-Ausrichtung",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SandMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = "Vorschau öffnen",
+                                tint = SafetyOrange,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                 }
             }
 

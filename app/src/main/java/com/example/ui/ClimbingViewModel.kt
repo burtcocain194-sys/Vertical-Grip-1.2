@@ -40,6 +40,7 @@ import kotlinx.coroutines.launch
 
 sealed interface AppScreen {
     data object Home : AppScreen
+    data object CharacterLookDev : AppScreen
     data class CragPicker(val cragId: String = PontDarcGeometry.CRAG_ID) : AppScreen
     data class Climbing(val routeId: String, val cragId: String) : AppScreen
 }
@@ -107,6 +108,9 @@ class ClimbingViewModel(
     private val _lastTrainingReport = MutableStateFlow<ClimbTrainingReport?>(null)
     val lastTrainingReport: StateFlow<ClimbTrainingReport?> = _lastTrainingReport.asStateFlow()
 
+    private val _useNextGenCharacter = MutableStateFlow(true)
+    val useNextGenCharacter: StateFlow<Boolean> = _useNextGenCharacter.asStateFlow()
+
     private var engineInitialized = false
     private val engine: ClimbingPhysicsEngine by lazy {
         engineInitialized = true
@@ -142,6 +146,14 @@ class ClimbingViewModel(
 
     fun openHome() {
         _screen.value = AppScreen.Home
+    }
+
+    fun openLookDev() {
+        _screen.value = AppScreen.CharacterLookDev
+    }
+
+    fun setUseNextGenCharacter(enabled: Boolean) {
+        _useNextGenCharacter.value = enabled
     }
 
     fun openCragPicker(
@@ -396,6 +408,13 @@ class ClimbingViewModel(
 
     fun restartCurrentRoute() {
         val climbing = _screen.value as? AppScreen.Climbing ?: return
+        val snap = engine.snapshot()
+        if (snap.phase != ClimbPhase.SUMMIT && !summitSavedForRun &&
+            (snap.elapsedMs >= 1000L || snap.altitudeMeters >= 0.8f || snap.falls > 0)
+        ) {
+            backFromClimbing()
+            return
+        }
         if (!summitSavedForRun) {
             finalizeAndPersistReport(isSummit = false, recordAsSummit = false)
         }
@@ -415,16 +434,27 @@ class ClimbingViewModel(
     fun backFromClimbing() {
         val climbing = _screen.value as? AppScreen.Climbing
         val snap = engine.snapshot()
-        if (!summitSavedForRun && snap.phase == ClimbPhase.CLIMBING && snap.altitudeMeters >= 2.2f) {
-            engine.startLowering(fromSummit = false, firstAscent = false)
-            finalizeAndPersistReport(isSummit = false, recordAsSummit = false)
-            _snapshot.value = engine.snapshot()
-            return
+        when (snap.phase) {
+            ClimbPhase.SUMMIT -> {
+                openCragPicker(climbing?.cragId ?: PontDarcGeometry.CRAG_ID, focusRouteId = climbing?.routeId)
+            }
+            ClimbPhase.LOWERING -> {
+                skipLowering()
+            }
+            ClimbPhase.CLIMBING, ClimbPhase.CAUGHT_ON_ROPE, ClimbPhase.FALLING -> {
+                if (!summitSavedForRun) {
+                    finalizeAndPersistReport(isSummit = false, recordAsSummit = false)
+                }
+                if (snap.altitudeMeters >= 2.2f &&
+                    (snap.phase == ClimbPhase.CLIMBING || snap.phase == ClimbPhase.CAUGHT_ON_ROPE)
+                ) {
+                    engine.startLowering(fromSummit = false, firstAscent = false)
+                } else {
+                    engine.skipLoweringToSummary()
+                }
+                _snapshot.value = engine.snapshot()
+            }
         }
-        if (!summitSavedForRun && snap.phase == ClimbPhase.CLIMBING) {
-            finalizeAndPersistReport(isSummit = false, recordAsSummit = false)
-        }
-        openCragPicker(climbing?.cragId ?: PontDarcGeometry.CRAG_ID, focusRouteId = climbing?.routeId)
     }
 
     fun returnToCragFromSummary() {

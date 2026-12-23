@@ -81,7 +81,22 @@ object RouteCatalog {
         )
 
         val specs = listOf(
-            // --- SÜDSEITE (Sunlit Kayak Beach Face) ---
+            // --- SÜDSEITE (Sunlit Kayak Beach Face — 7 routes, 3 to 7) ---
+            RouteSpec(
+                id = "pa_s_galets",
+                name = "Sentier des Galets",
+                grade = "3",
+                difficultyLevel = 1,
+                side = ArchSide.SOUTH,
+                startX = 2.4f,
+                targetMidX = 2.6f,
+                anchorX = 2.8f,
+                anchorY = 9.4f,
+                overhangPercent = 2,
+                description = "Sehr leichte Einsteigertour auf dem sonnigen linken Kalksockel mit breiten Trittbändern und vielen Henkeln.",
+                zones = slabVert,
+                style = LaneHoldStyle.BEGINNER_JUGS
+            ),
             RouteSpec(
                 id = "pa_s_pilier_gauche",
                 name = "Pilier de la Plage",
@@ -94,6 +109,21 @@ object RouteCatalog {
                 anchorY = 11.4f,
                 overhangPercent = 6,
                 description = "Sonniger linker Kalkpfeiler direkt über dem hellen Kieselstrand mit breiten Bändern und Henkeln.",
+                zones = slabVert,
+                style = LaneHoldStyle.BEGINNER_JUGS
+            ),
+            RouteSpec(
+                id = "pa_s_figuier",
+                name = "Terrasse du Figuier",
+                grade = "3+",
+                difficultyLevel = 1,
+                side = ArchSide.SOUTH,
+                startX = 5.5f,
+                targetMidX = 5.7f,
+                anchorX = 5.6f,
+                anchorY = 10.2f,
+                overhangPercent = 4,
+                description = "Genussvolle, griffige Kalkstufen mit kurzen Abständen zwischen den Exen — ideal zum Vorstieg üben.",
                 zones = slabVert,
                 style = LaneHoldStyle.BEGINNER_JUGS
             ),
@@ -133,17 +163,47 @@ object RouteCatalog {
                 grade = "5+",
                 difficultyLevel = 2,
                 side = ArchSide.SOUTH,
-                startX = 21.6f,
-                targetMidX = 21.1f,
-                anchorX = 20.6f,
+                startX = 21.4f,
+                targetMidX = 20.9f,
+                anchorX = 20.4f,
                 anchorY = 12.0f,
                 overhangPercent = 16,
                 description = "Markanter Ostpfeiler über das charakteristische waagrechte Kalkband vorbei an der oberen Karsthöhle.",
                 zones = shelfSteep,
                 style = LaneHoldStyle.VERTICAL_CRIMP
             ),
+            RouteSpec(
+                id = "pa_s_oliviers",
+                name = "Mur des Oliviers",
+                grade = "4",
+                difficultyLevel = 1,
+                side = ArchSide.SOUTH,
+                startX = 23.4f,
+                targetMidX = 23.2f,
+                anchorX = 23.0f,
+                anchorY = 10.8f,
+                overhangPercent = 5,
+                description = "Entspannte, sonnige Ostkante mit klaren Leisten und großzügigen Rastpositionen.",
+                zones = slabVert,
+                style = LaneHoldStyle.BEGINNER_JUGS
+            ),
 
-            // --- NORDSEITE (Dramatic Gorge Face — looking back through the arch to the kayak beach!) ---
+            // --- NORDSEITE (Dramatic Gorge Face — 7 routes, 3+ to 7+) ---
+            RouteSpec(
+                id = "pa_n_mousse",
+                name = "Dalle de Mousse",
+                grade = "3+",
+                difficultyLevel = 1,
+                side = ArchSide.NORTH,
+                startX = 2.5f,
+                targetMidX = 2.7f,
+                anchorX = 2.9f,
+                anchorY = 9.6f,
+                overhangPercent = 3,
+                description = "Leichte, schattige Einsteigerplatte an der ruhigen Schluchtseite mit bequemen Tritten.",
+                zones = slabVert,
+                style = LaneHoldStyle.BEGINNER_JUGS
+            ),
             RouteSpec(
                 id = "pa_n_balcon",
                 name = "Balcon de l'Ardèche",
@@ -158,6 +218,21 @@ object RouteCatalog {
                 description = "Schluchtseite links: Fließende Kalkplatten und Querrisse mit Tiefblick auf die smaragdgrüne Flusskurve.",
                 zones = slabVert,
                 style = LaneHoldStyle.SLAB_CLASSIC
+            ),
+            RouteSpec(
+                id = "pa_n_ombre",
+                name = "Fraîcheur d'Ardèche",
+                grade = "4",
+                difficultyLevel = 1,
+                side = ArchSide.NORTH,
+                startX = 5.7f,
+                targetMidX = 5.8f,
+                anchorX = 5.9f,
+                anchorY = 10.4f,
+                overhangPercent = 5,
+                description = "Angenehme Aufwärmroute im kühlen Schatten des Naturbogens mit gutmütigen Henkeln.",
+                zones = slabVert,
+                style = LaneHoldStyle.BEGINNER_JUGS
             ),
             RouteSpec(
                 id = "pa_n_voute_emeraude",
@@ -195,14 +270,29 @@ object RouteCatalog {
                 grade = "6",
                 difficultyLevel = 3,
                 side = ArchSide.NORTH,
-                startX = 21.8f,
-                targetMidX = 21.4f,
-                anchorX = 21.0f,
+                startX = 21.6f,
+                targetMidX = 21.2f,
+                anchorX = 20.8f,
                 anchorY = 12.2f,
                 overhangPercent = 20,
                 description = "Hoher, geschichteter Nordpfeiler über diagonal verlaufende Kalkrippen bis hinauf in die Steineichen.",
                 zones = shelfSteep,
                 style = LaneHoldStyle.VERTICAL_CRIMP
+            ),
+            RouteSpec(
+                id = "pa_n_gorge",
+                name = "Corniche de la Gorge",
+                grade = "4+",
+                difficultyLevel = 1,
+                side = ArchSide.NORTH,
+                startX = 23.6f,
+                targetMidX = 23.4f,
+                anchorX = 23.2f,
+                anchorY = 11.0f,
+                overhangPercent = 6,
+                description = "Abwechslungsreiche, gut gesicherte Genussroute am rechten Schluchtrand.",
+                zones = slabVert,
+                style = LaneHoldStyle.BEGINNER_JUGS
             )
         )
 
@@ -211,7 +301,7 @@ object RouteCatalog {
                 spec = spec,
                 cragId = PontDarcGeometry.CRAG_ID,
                 cragName = "Pont d'Arc · Ardèche",
-                cragGradeRange = "4+–7+",
+                cragGradeRange = "3–7+",
                 width = w,
                 height = h
             )
@@ -229,7 +319,7 @@ object RouteCatalog {
         return CragArea(
             id = PontDarcGeometry.CRAG_ID,
             name = "Pont d'Arc · Ardèche",
-            gradeRange = "4+–7+",
+            gradeRange = "3–7+",
             description = "Der berühmte natürliche Kalksteinbogen von Vallon-Pont-d'Arc — beidseitig bekletterbar über smaragdgrünem Flusswasser.",
             routes = withCompanions
         )
@@ -264,6 +354,21 @@ object RouteCatalog {
 
         val specs = listOf(
             RouteSpec(
+                id = "bz_petite_dalle",
+                name = "Petite Dalle",
+                grade = "3",
+                difficultyLevel = 1,
+                side = ArchSide.SOUTH,
+                startX = 1.9f,
+                targetMidX = 2.1f,
+                anchorX = 2.3f,
+                anchorY = 8.8f,
+                overhangPercent = 1,
+                description = "Perfekte Einsteigerplatte ganz links am schattigen Wandfuß mit sehr großen Griffen und entspannten Zügen.",
+                zones = sunnySlab,
+                style = LaneHoldStyle.BEGINNER_JUGS
+            ),
+            RouteSpec(
                 id = "bz_ombre_chenes",
                 name = "Ombre des Chênes",
                 grade = "4+",
@@ -271,10 +376,25 @@ object RouteCatalog {
                 side = ArchSide.SOUTH,
                 startX = 3.8f,
                 targetMidX = 4.2f,
-                anchorX = 4.6f,
+                anchorX = 4.5f,
                 anchorY = 10.6f,
                 overhangPercent = 4,
                 description = "Sonniger Einstieg direkt bei den schattigen Eichen am Wandfuß — große Leisten und gestufte Kalkbänder.",
+                zones = sunnySlab,
+                style = LaneHoldStyle.BEGINNER_JUGS
+            ),
+            RouteSpec(
+                id = "bz_terrasse_sud",
+                name = "Terrasse du Sud",
+                grade = "3+",
+                difficultyLevel = 1,
+                side = ArchSide.SOUTH,
+                startX = 5.5f,
+                targetMidX = 5.7f,
+                anchorX = 5.6f,
+                anchorY = 9.6f,
+                overhangPercent = 3,
+                description = "Gestufte, gutmütige Kalkterrasse mit kurzen Hakenabständen und sonnigem Blick über den Hang.",
                 zones = sunnySlab,
                 style = LaneHoldStyle.BEGINNER_JUGS
             ),
@@ -284,14 +404,29 @@ object RouteCatalog {
                 grade = "5+",
                 difficultyLevel = 2,
                 side = ArchSide.SOUTH,
-                startX = 7.2f,
+                startX = 7.3f,
                 targetMidX = 7.6f,
-                anchorX = 7.1f,
+                anchorX = 7.2f,
                 anchorY = 12.1f,
                 overhangPercent = 10,
                 description = "Klassische Südwand-Platte über den linken Blockpfeiler mit feinen Tritten und klaren Horizontalschichten.",
                 zones = blockyLedges,
                 style = LaneHoldStyle.SLAB_CLASSIC
+            ),
+            RouteSpec(
+                id = "bz_escalier_calcaire",
+                name = "Escalier Calcaire",
+                grade = "4",
+                difficultyLevel = 1,
+                side = ArchSide.SOUTH,
+                startX = 9.3f,
+                targetMidX = 9.5f,
+                anchorX = 9.6f,
+                anchorY = 10.2f,
+                overhangPercent = 5,
+                description = "Gleichmäßige, treppenartige Kalkbänder links der zentralen Verschneidung — ideal für flüssiges Klettern.",
+                zones = sunnySlab,
+                style = LaneHoldStyle.BEGINNER_JUGS
             ),
             RouteSpec(
                 id = "bz_diedre_balazuc",
@@ -339,6 +474,21 @@ object RouteCatalog {
                 style = LaneHoldStyle.OVERHANG_POWER
             ),
             RouteSpec(
+                id = "bz_rue_pierre",
+                name = "Rue de Pierre",
+                grade = "5",
+                difficultyLevel = 2,
+                side = ArchSide.SOUTH,
+                startX = 19.8f,
+                targetMidX = 19.7f,
+                anchorX = 19.6f,
+                anchorY = 11.4f,
+                overhangPercent = 9,
+                description = "Schöne, gleichmäßige Südwand-Tour mit abwechslungsreichen Griffen zwischen Hauptpfeiler und Balkon.",
+                zones = blockyLedges,
+                style = LaneHoldStyle.SLAB_CLASSIC
+            ),
+            RouteSpec(
                 id = "bz_grand_balcon",
                 name = "Le Grand Balcon",
                 grade = "6-",
@@ -360,7 +510,7 @@ object RouteCatalog {
                 spec = spec,
                 cragId = BalazucGeometry.CRAG_ID,
                 cragName = "Balazuc · Ardèche",
-                cragGradeRange = "4+–7+",
+                cragGradeRange = "3–7+",
                 width = w,
                 height = h,
                 hasArchHole = false
@@ -378,7 +528,7 @@ object RouteCatalog {
         return CragArea(
             id = BalazucGeometry.CRAG_ID,
             name = "Balazuc · Ardèche",
-            gradeRange = "4+–7+",
+            gradeRange = "3–7+",
             description = "Sonnige Südwand aus hellem Jura-Kalk mit Schattenbäumen am Wandfuß — Blick auf Steinbrücke und das mittelalterliche Felsendorf.",
             routes = withCompanions
         )
@@ -572,7 +722,9 @@ object RouteCatalog {
             spec.grade.startsWith("5+") -> 24
             spec.grade.startsWith("5") -> 18
             spec.grade.startsWith("4+") -> 12
-            else -> 6
+            spec.grade.startsWith("4") -> 9
+            spec.grade.startsWith("3+") -> 6
+            else -> 4
         }
 
         return ClimbingRoute(

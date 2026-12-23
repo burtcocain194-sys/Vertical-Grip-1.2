@@ -93,6 +93,7 @@ class ClimbingPhysicsEngine(
     private var hadGateApproach: Boolean = false
     private var wrongSideWarningTimer: Float = 0f
     private var wrongSideBounceCooldown: Float = 0f
+    private var metalTapCooldown: Float = 0f
     private val prevHandPos: MutableMap<LimbType, Vec2> = mutableMapOf()
     private val lastHandMoveTimeMs: MutableMap<LimbType, Long> = mutableMapOf()
     private val lastHandSwipeSpeed: MutableMap<LimbType, Float> = mutableMapOf()
@@ -210,15 +211,15 @@ class ClimbingPhysicsEngine(
         const val TORSO_LENGTH = 0.50f
         const val SHOULDER_HALF_WIDTH = 0.20f
         const val HIP_HALF_WIDTH = 0.125f
-        const val ARM_UPPER_LEN = 0.39f
-        const val ARM_LOWER_LEN = 0.36f
-        const val LEG_UPPER_LEN = 0.48f
-        const val LEG_LOWER_LEN = 0.46f
-        const val MAX_HAND_REACH = 0.74f // <= 0.39 + 0.36 = 0.75m rigid arm length
-        const val MAX_FOOT_REACH = 0.92f // <= 0.48 + 0.46 = 0.94m rigid leg length
+        const val ARM_UPPER_LEN = 0.30f
+        const val ARM_LOWER_LEN = 0.27f
+        const val LEG_UPPER_LEN = 0.43f
+        const val LEG_LOWER_LEN = 0.40f
+        const val MAX_HAND_REACH = 0.56f // realistic climb reach matching rendered arms
+        const val MAX_FOOT_REACH = 0.82f // realistic leg reach matching rendered legs
         const val GRAVITY = 9.2f
         const val SHAKE_BOOST_DURATION = 4.2f
-        const val CLIP_INTERACT_RADIUS = 1.14f
+        const val CLIP_INTERACT_RADIUS = 0.72f
         const val CLIP_SPAN = 0.36f
         const val ROPE_LOOP_HEIGHT = 0.145f
         const val MIN_ROPE_GRAB_SPEED = 0.72f
@@ -285,6 +286,7 @@ class ClimbingPhysicsEngine(
         hadGateApproach = false
         wrongSideWarningTimer = 0f
         wrongSideBounceCooldown = 0f
+        metalTapCooldown = 0f
         prevHandPos.clear()
         lastHandMoveTimeMs.clear()
         lastHandSwipeSpeed.clear()
@@ -546,15 +548,17 @@ class ClimbingPhysicsEngine(
         val clampedDy: Float
         val maxReach: Float
         if (type.isHand) {
-            // Natural shoulder reach; in Klipp-Modus the climber leans torso across to reach the gate side cleanly
+            // Natural shoulder reach; in Klipp-Modus the climber leans torso & shoulder cleanly toward the gate
+            val reachMult = if (isClippingHand) 1.24f else 1.0f
+            val armSpan = rigidArmLen * reachMult
             val crossReach = if (isClippingHand) {
-                (0.42f + flexNorm * 0.14f) * hs
+                (0.48f + flexNorm * 0.14f) * hs
             } else {
                 (0.14f + flexNorm * 0.20f) * hs
             }
-            clampedDx = (if (type.isLeft) dx.coerceIn(-rigidArmLen, crossReach) else dx.coerceIn(-crossReach, rigidArmLen))
-            clampedDy = dy.coerceIn((-0.68f - flexNorm * 0.06f) * hs, rigidArmLen)
-            maxReach = rigidArmLen
+            clampedDx = (if (type.isLeft) dx.coerceIn(-armSpan, crossReach) else dx.coerceIn(-crossReach, armSpan))
+            clampedDy = dy.coerceIn((-0.68f - flexNorm * 0.06f) * hs, armSpan)
+            maxReach = armSpan
         } else {
             // Realistic hip abduction & knee bend (no extreme rubber splits or inhuman high-steps!)
             val spreadScale = 0.32f + flexNorm * 0.42f
@@ -632,12 +636,12 @@ class ClimbingPhysicsEngine(
         }
         val maxArmReach = (ARM_UPPER_LEN + ARM_LOWER_LEN) * heightScale.coerceIn(0.58f, 1.14f)
         val keepWindow = holdingRopeLimb != null || limbs.values.any { it.type.isHand && it.isDragging }
-        val gateLimit = maxArmReach + if (keepWindow) 0.26f else 0.12f
-        val boltLimit = CLIP_INTERACT_RADIUS + if (keepWindow) 0.18f else 0f
+        val gateLimit = maxArmReach + if (keepWindow) 0.14f else 0.06f
+        val boltLimit = CLIP_INTERACT_RADIUS + if (keepWindow) 0.12f else 0f
         return route.bolts
             .filter { it.id !in clippedBolts }
             .filter {
-                val gatePos = if (it.isAnchor) Vec2(it.x, it.y - 0.18f) else Vec2(it.x, it.y - 0.24f)
+                val gatePos = if (it.isAnchor) Vec2(it.x, it.y - 0.18f) else Vec2(it.x, it.y - 0.226f)
                 gatePos.distanceTo(chest) <= gateLimit &&
                     it.position.distanceTo(chest) <= boltLimit
             }
@@ -731,8 +735,8 @@ class ClimbingPhysicsEngine(
 
     private fun stagedClipHandPos(handType: LimbType, bolt: QuickdrawBolt): Vec2 {
         val gateSign = if (quickdrawGateOnRight(bolt)) 1f else -1f
-        // Start cleanly outside the gate side and slightly below the lower bent-gate carabiner
-        val outsideBelowExe = Vec2(bolt.x + gateSign * 0.145f, bolt.y - 0.245f - 0.24f)
+        // Start cleanly outside the gate side and slightly below the compact lower bent-gate carabiner
+        val outsideBelowExe = Vec2(bolt.x + gateSign * 0.135f, bolt.y - 0.226f - 0.22f)
         return clampToAnatomy(handType, outsideBelowExe, isClippingHand = true)
     }
 
@@ -884,7 +888,7 @@ class ClimbingPhysicsEngine(
             // In Clip Scene: user moves the hand holding the stiff climbing rope loop!
             // The loop tip stays directly above the pinching fingers (with subtle spring flex).
             val bp = ropeTargetBolt!!
-            val gateCenter = if (bp.isAnchor) Vec2(bp.x, bp.y - 0.18f) else Vec2(bp.x, bp.y - 0.245f)
+            val gateCenter = if (bp.isAnchor) Vec2(bp.x, bp.y - 0.18f) else Vec2(bp.x, bp.y - 0.226f)
             val tremor = computeClipTremorFactor(type)
             val tremorOffset = if (tremor > 0.12f) {
                 val tSec = elapsedMs * 0.001f
@@ -914,12 +918,12 @@ class ClimbingPhysicsEngine(
             val anchor = anchorFor(type)
             val reach = if (type.isHand) MAX_HAND_REACH else MAX_FOOT_REACH
             val handBiasY = if (type.isHand) {
-                if (clamped.y < 0f) 0.06f + clamped.y * 0.14f else 0.14f
+                if (clamped.y < 0f) clamped.y * 0.06f else 0.04f
             } else {
-                -0.24f
+                -0.12f
             }
             val naturalBias = Vec2(
-                if (type.isLeft) -0.14f else 0.14f,
+                if (type.isLeft) -0.04f else 0.04f,
                 handBiasY
             )
             desired = anchor + naturalBias + Vec2(clamped.x * reach, clamped.y * reach)
@@ -1010,11 +1014,18 @@ class ClimbingPhysicsEngine(
             }
         }
 
-        // Step 2: Physical outside-to-inside Schnapper collision!
-        // The rope tip pushes the flush-closed bent gate inward; when the rope slips past the gate
-        // into the carabiner basket, contact is lost, the gate snaps shut to 0 deg, and the click sounds!
+        // Step 2: Solid-Body Lower Carabiner & Synchronous 1:1 Spring-Loaded Schnapper Collision!
+        // The carabiner is treated as an articulated solid aluminum body:
+        // - Spine & bottom basket deflect the rope physically (plus subtle metal tap audio).
+        // - Pushing from the OUTER gate face rotates the top-hinged bent wire gate synchronously 1:1.
+        // - The instant the rope clears past the open gate into the basket (or pulls away), contact drops
+        //   and the torsion spring snaps the gate rapidly shut back to 0°.
         if (holdingRopeLimb == handType) {
-            val targetPos = if (nearby.isAnchor) Vec2(nearby.x, nearby.y - 0.18f) else Vec2(nearby.x, nearby.y - 0.245f)
+            val restCenter = if (nearby.isAnchor) Vec2(nearby.x, nearby.y - 0.18f) else Vec2(nearby.x, nearby.y - 0.226f)
+            val swingRad = Math.toRadians(binerSwingAngleDeg.toDouble()).toFloat()
+            val swingOffset = Vec2(sin(swingRad) * 0.045f, (1f - cos(swingRad)) * 0.032f)
+            val targetPos = restCenter + swingOffset
+
             val line = targetPos - ropeGrabOrigin
             val lineLen = line.length().coerceAtLeast(0.05f)
             val perp = Vec2(-line.y / lineLen, line.x / lineLen)
@@ -1024,14 +1035,15 @@ class ClimbingPhysicsEngine(
 
             val gateOnRight = quickdrawGateOnRight(nearby)
             val gateSign = if (gateOnRight) 1f else -1f
-            // Matches QuickdrawMeshBuilders scaled by qScale = 1.38f in FPV close-up!
-            val qScale = 1.38f
-            val gateOuterX = 0.046f * qScale // ~0.063m outward from carabiner center
-            val gateCenterLine = gateOuterX
-            val sideFromGate = (testPoint.x - targetPos.x) * gateSign - gateCenterLine
-            val vertFromCenter = testPoint.y - targetPos.y
-            val withinGateHeight = abs(vertFromCenter) <= (0.076f * qScale) // ~±0.105m matches bent gate height!
-            val insideBinerDepth = (testPoint.x - targetPos.x) * gateSign
+            // Exact match to QuickdrawMeshBuilders compact 10cm lower biner scaled by qScale = 1.28f in FPV close-up!
+            val qScale = 1.28f
+            val hx = 0.024f * qScale // TOP hinge lug x (~0.0307m)
+            val hy = 0.027f * qScale // TOP hinge lug y (~+0.0346m)
+            val gateOuterX = 0.028f * qScale // Bent wire gate peak x (~0.0358m)
+            val lx = (testPoint.x - targetPos.x) * gateSign // +X = gate side, -X = solid spine
+            val ly = testPoint.y - targetPos.y // +Y = top keeper, -Y = bottom rope basket
+            val sideFromGate = lx - gateOuterX
+            val withinGateHeight = ly in -0.042f..0.044f
 
             if (nearby.isAnchor) {
                 val distToBolt = testPoint.distanceTo(targetPos)
@@ -1053,55 +1065,67 @@ class ClimbingPhysicsEngine(
                 return
             }
 
-            // Track valid outside approach (rope tip clearly on the outer face of the closed gate)
-            if (sideFromGate >= -0.008f && sideFromGate <= 0.36f && withinGateHeight) {
+            // Reset approach if rope drops well underneath the bottom basket without clipping
+            if (ly < -0.068f && lx < gateOuterX - 0.008f) {
+                hadGateApproach = false
+            }
+            // Track valid outside approach strictly on the outer Schnapper face (never from underneath basket!)
+            if (lx >= gateOuterX - 0.005f && lx <= 0.34f && ly in -0.044f..0.066f) {
                 hadGateApproach = true
             }
 
-            // Strictly allow clipping ONLY from the Schnapper (gate) side from outside to inside!
+            val ropeRadiusPad = 0.015f
             val isFromOutsideGate = (hadGateApproach || lastClipTipSideFromGate > 0.005f) &&
-                sideFromGate <= 0.032f &&
-                sideFromGate >= -0.105f &&
+                lx <= gateOuterX + ropeRadiusPad &&
+                lx >= -0.008f &&
                 withinGateHeight
 
             if (isFromOutsideGate) {
                 val justTouchedGate = !ropeTouchingGate
                 pushedGateFromOutside = true
                 ropeTouchingGate = true
-                // Gate pivots smoothly inward proportionally to how far the rope presses past the outer curved gate
-                val penetration = (0.032f - sideFromGate).coerceIn(0f, 0.105f)
-                val targetAngle = (penetration / 0.092f * 33f).coerceIn(0f, 35f)
-                gateTargetAngleDeg = targetAngle
-                // Push the dangling articulated quickdraw naturally sideways (opposite gateSign) and forward toward camera!
-                val pushRatio = (penetration / 0.092f).coerceIn(0f, 1.15f)
-                val targetSwing = -gateSign * pushRatio * 14.5f
-                val targetPitch = pushRatio * 10.5f
-                binerSwingAngleDeg += (targetSwing - binerSwingAngleDeg) * 0.22f
-                binerPitchDeg += (targetPitch - binerPitchDeg) * 0.18f
-                // Subtle, frame-rate-bounded rope resistance bow while pressing against the spring-loaded silver gate
-                // (never strong enough to block the user's aim from entering the basket!)
-                val desiredBow = gateSign * pushRatio * 0.011f
-                ropeFlexX += (desiredBow - ropeFlexX) * 0.12f
-                if (justTouchedGate) {
-                    ropeFlexVelX = (ropeFlexVelX + gateSign * 0.14f).coerceIn(-0.42f, 0.42f)
-                    ropeFlexVelY = (ropeFlexVelY - 0.055f).coerceIn(-0.30f, 0.30f)
-                    binerSwingVelDeg = (binerSwingVelDeg - gateSign * 78f).coerceIn(-140f, 140f)
-                    binerPitchVelDeg = (binerPitchVelDeg + 42f).coerceIn(-75f, 75f)
+
+                // Exact synchronous 1:1 gate opening pivoting around TOP hinge (hx, hy)
+                val innerRopeX = (lx - ropeRadiusPad).coerceAtMost(hx)
+                val dxGate = (hx - innerRopeX).coerceAtLeast(0f)
+                val dyGate = (hy - ly).coerceAtLeast(0.016f)
+                val geoDeg = Math.toDegrees(kotlin.math.atan2(dxGate.toDouble(), dyGate.toDouble())).toFloat()
+                val penetration = (gateOuterX + ropeRadiusPad - lx).coerceIn(0f, 0.056f)
+                val pushRatio = (penetration / 0.046f).coerceIn(0f, 1.15f)
+                val syncAngle = maxOf(geoDeg, pushRatio * 40f).coerceIn(0f, 44f)
+                gateTargetAngleDeg = syncAngle
+                // Synchronize wire gate angle directly to rope loop contact with zero mushy delay
+                gateOpenAngleDeg = if (syncAngle >= gateOpenAngleDeg) {
+                    syncAngle
+                } else {
+                    gateOpenAngleDeg + (syncAngle - gateOpenAngleDeg) * 0.78f
                 }
 
-                // Once the rope tip slips past the inside edge of the gate into the basket,
-                // contact with the gate is lost -> gate snaps shut & click plays!
-                if (insideBinerDepth <= 0.016f && penetration >= 0.048f) {
+                // Articulated 3-link express moves horizontally/forward away from pressing rope loop
+                val targetSwing = -gateSign * pushRatio * 14.5f
+                val targetPitch = pushRatio * 10.5f
+                binerSwingAngleDeg += (targetSwing - binerSwingAngleDeg) * 0.24f
+                binerPitchDeg += (targetPitch - binerPitchDeg) * 0.20f
+                val desiredBow = gateSign * pushRatio * 0.009f
+                ropeFlexX += (desiredBow - ropeFlexX) * 0.14f
+                if (justTouchedGate) {
+                    ropeFlexVelX = (ropeFlexVelX + gateSign * 0.12f).coerceIn(-0.40f, 0.40f)
+                    ropeFlexVelY = (ropeFlexVelY - 0.045f).coerceIn(-0.28f, 0.28f)
+                    binerSwingVelDeg = (binerSwingVelDeg - gateSign * 72f).coerceIn(-140f, 140f)
+                    binerPitchVelDeg = (binerPitchVelDeg + 38f).coerceIn(-75f, 75f)
+                }
+
+                // Rope clears past the tip of the open gate into the interior basket ->
+                // gate loses rope contact and torsion spring snaps it shut with metallic click!
+                if (lx <= 0.019f && (pushRatio >= 0.42f || gateOpenAngleDeg >= 14f)) {
                     clippedSnapBoltId = nearby.id
                     clippedSnapBoltPos = nearby.position
                     clippedSnapGateOnRight = gateOnRight
-                    clipSnapConfirmTimer = 0.24f
-                    // Leave gate momentarily open so the GL view renders the crisp snap-shut animation!
-                    gateTargetAngleDeg = 0f
+                    clipSnapConfirmTimer = 0.22f
+                    gateTargetAngleDeg = 0f // Fast torsion-spring snap shut in step()
                     ropeTouchingGate = false
                     pushedGateFromOutside = false
-                    // Realistic pendulum recoil kick as the rope drops smoothly into the blue bottom basket
-                    binerSwingVelDeg = (-gateSign * 112f).coerceIn(-155f, 155f)
+                    binerSwingVelDeg = (-gateSign * 116f).coerceIn(-160f, 160f)
                     binerPitchVelDeg = 68f
                     clipBolt(nearby.id, isAnchor = false)
                     holdingRopeLimb = null
@@ -1113,34 +1137,40 @@ class ClimbingPhysicsEngine(
                     return
                 }
             } else {
-                // Contact lost without entering basket -> spring gate back flush closed
+                // Contact lost -> torsion spring snaps gate rapidly back to flush 0°
                 ropeTouchingGate = false
                 gateTargetAngleDeg = 0f
-                if (sideFromGate > 0.05f) {
+                if (sideFromGate > 0.03f) {
                     pushedGateFromOutside = false
                 }
-                // Block both the solid spine side AND pushing straight up from underneath without approaching the gate!
-                val onSpineSide = insideBinerDepth < -0.015f && insideBinerDepth > -0.16f && withinGateHeight
-                val fromBottomNoGate = vertFromCenter < -0.055f && vertFromCenter > -0.145f &&
-                    insideBinerDepth >= -0.08f && insideBinerDepth <= 0.032f
-                if ((onSpineSide || fromBottomNoGate) && !pushedGateFromOutside && !hadGateApproach && wrongSideBounceCooldown <= 0f) {
-                    wrongSideWarningTimer = 1.05f
-                    wrongSideBounceCooldown = 0.55f
-                    val gateName = if (gateOnRight) "rechts" else "links"
-                    addCallout("Nur von außen am Schnapper ($gateName)!", targetPos + Vec2(0f, 0.24f), CalloutStyle.WARNING)
-                    ropeFlexVelX += -gateSign * 0.35f
-                    // Small realistic tap wobble when hitting the solid spine side
-                    binerSwingVelDeg = (binerSwingVelDeg + gateSign * 55f).coerceIn(-110f, 110f)
+                // Solid-body metal frame collision: spine back bar OR bottom basket curve (without gate approach)
+                val onSpineSide = lx < -0.014f && lx > -0.145f && ly in -0.068f..0.068f
+                val fromBottomNoGate = ly < -0.028f && ly > -0.135f &&
+                    lx in -0.058f..0.032f && !pushedGateFromOutside && !hadGateApproach
+                if (onSpineSide || fromBottomNoGate) {
+                    if (metalTapCooldown <= 0f) {
+                        SoundEffects.playMetalTap()
+                        metalTapCooldown = 0.36f
+                    }
+                    // Continuous solid-body deflection so rope cannot pass through solid aluminum frame
                     val pushedApex = if (onSpineSide) {
-                        targetPos + Vec2(-gateSign * 0.20f, -0.04f)
+                        targetPos + Vec2(-gateSign * 0.072f, ly.coerceIn(-0.048f, 0.048f))
                     } else {
-                        targetPos + Vec2(gateSign * 0.16f, -0.14f)
+                        targetPos + Vec2(gateSign * 0.056f, -0.098f)
                     }
                     val pushedHand = clampToAnatomy(handType, pushedApex - Vec2(0f, ROPE_LOOP_HEIGHT), isClippingHand = true)
                     clipRopeTip = pushedHand + Vec2(0f, ROPE_LOOP_HEIGHT)
                     dragTargetPositions[handType] = pushedHand
                     limbs[handType]?.let { cur ->
                         limbs[handType] = cur.copy(position = pushedHand)
+                    }
+                    binerSwingVelDeg = (binerSwingVelDeg + gateSign * 52f).coerceIn(-110f, 110f)
+                    if (wrongSideBounceCooldown <= 0f) {
+                        wrongSideWarningTimer = 1.05f
+                        wrongSideBounceCooldown = 0.55f
+                        val gateName = if (gateOnRight) "rechts" else "links"
+                        addCallout("Nur von außen am Schnapper ($gateName)!", targetPos + Vec2(0f, 0.22f), CalloutStyle.WARNING)
+                        ropeFlexVelX += -gateSign * 0.30f
                     }
                 }
             }
@@ -1365,12 +1395,13 @@ class ClimbingPhysicsEngine(
         screenShake = (screenShake - frameDt * 2.8f).coerceAtLeast(0f)
         wrongSideWarningTimer = (wrongSideWarningTimer - frameDt).coerceAtLeast(0f)
         wrongSideBounceCooldown = (wrongSideBounceCooldown - frameDt).coerceAtLeast(0f)
+        metalTapCooldown = (metalTapCooldown - frameDt).coerceAtLeast(0f)
 
-        // Smooth spring-damper physics for the stiff flexible rope loop & spring-loaded carabiner gate!
-        val gateSpeed = if (gateTargetAngleDeg < gateOpenAngleDeg) 38f else 20f
+        // Rapid torsion-spring closing when rope leaves gate contact; crisp synchronous tracking when opening!
+        val gateSpeed = if (gateTargetAngleDeg < gateOpenAngleDeg) 82f else 54f
         val gateAlpha = (1f - kotlin.math.exp((-gateSpeed * frameDt).toDouble()).toFloat()).coerceIn(0f, 1f)
         gateOpenAngleDeg += (gateTargetAngleDeg - gateOpenAngleDeg) * gateAlpha
-        if (gateTargetAngleDeg == 0f && gateOpenAngleDeg < 0.35f) {
+        if (gateTargetAngleDeg == 0f && gateOpenAngleDeg < 0.45f) {
             gateOpenAngleDeg = 0f
         }
         if (clipSnapConfirmTimer > 0f) {
@@ -1482,11 +1513,21 @@ class ClimbingPhysicsEngine(
     }
 
     fun skipLoweringToSummary() = synchronized(lock) {
-        if (phase == ClimbPhase.LOWERING) {
+        if (phase == ClimbPhase.LOWERING ||
+            phase == ClimbPhase.CLIMBING ||
+            phase == ClimbPhase.CAUGHT_ON_ROPE ||
+            phase == ClimbPhase.FALLING
+        ) {
+            val groundX = if (phase == ClimbPhase.LOWERING) loweringStartPos.x else pelvis.x
             loweringProgress = 1f
-            pelvis = Vec2(loweringStartPos.x, 1.02f * heightScale)
+            pelvis = Vec2(groundX, 1.02f * heightScale)
             isHangingFromRope = false
             isStandingOnGround = true
+            pelvisVel = Vec2()
+            torsoAngularVel = 0f
+            dragLimb = null
+            activeJoystickVectors.clear()
+            dragTargetPositions.clear()
             phase = ClimbPhase.SUMMIT
             recomputeKinematics()
         }
@@ -2666,15 +2707,16 @@ class ClimbingPhysicsEngine(
     }
 
     private fun spawnChalkBurst(origin: Vec2, count: Int, scale: Float) {
-        repeat(count) {
+        val actualCount = count.coerceAtMost(4)
+        repeat(actualCount) {
             val angle = random.nextFloat() * 2f * PI.toFloat()
-            val speed = (0.35f + random.nextFloat() * 1.0f) * scale
+            val speed = (0.14f + random.nextFloat() * 0.36f) * scale
             particles += Particle(
                 position = origin,
-                velocity = Vec2(cos(angle) * speed, sin(angle) * speed * 0.7f - 0.2f),
-                life = 0.45f + random.nextFloat() * 0.30f,
-                maxLife = 0.75f,
-                radius = (0.042f + random.nextFloat() * 0.055f) * scale,
+                velocity = Vec2(cos(angle) * speed, 0.08f + sin(angle).coerceAtLeast(-0.3f) * speed * 0.45f),
+                life = 0.48f + random.nextFloat() * 0.34f,
+                maxLife = 0.82f,
+                radius = (0.032f + random.nextFloat() * 0.036f) * scale,
                 kind = ParticleKind.CHALK
             )
         }
@@ -2708,12 +2750,11 @@ class ClimbingPhysicsEngine(
             if (nextLife <= 0f) {
                 particles.removeAt(pi)
             } else {
-                val grav = when (p.kind) {
-                    ParticleKind.CHALK -> -0.55f
-                    ParticleKind.PEBBLE -> -6.8f
-                    ParticleKind.SPARK -> -1.4f
+                val newVel = when (p.kind) {
+                    ParticleKind.CHALK -> Vec2(p.velocity.x * 0.90f, p.velocity.y * 0.90f + 0.14f * dt)
+                    ParticleKind.PEBBLE -> Vec2(p.velocity.x * 0.96f, p.velocity.y - 6.8f * dt)
+                    ParticleKind.SPARK -> Vec2(p.velocity.x * 0.94f, p.velocity.y - 1.4f * dt)
                 }
-                val newVel = Vec2(p.velocity.x * 0.96f, p.velocity.y + grav * dt)
                 particles[pi] = p.copy(position = p.position + newVel * dt, velocity = newVel, life = nextLife)
                 pi++
             }

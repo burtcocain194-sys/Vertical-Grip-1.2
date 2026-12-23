@@ -17,6 +17,7 @@ import com.example.ui.AppScreen
 import com.example.ui.ClimbingViewModel
 import com.example.ui.components.GuideDialog
 import com.example.ui.game.ClimbingGameScreen
+import com.example.ui.menu.CharacterLookDevScreen
 import com.example.ui.menu.CragRoutePickerScreen
 import com.example.ui.menu.MainMenuScreen
 import com.example.ui.theme.FelsgriffTheme
@@ -59,6 +60,7 @@ class MainActivity : ComponentActivity() {
                 val cragZoom by viewModel.cragZoom.collectAsStateWithLifecycle()
                 val activeVisualProfile by viewModel.activeVisualProfile.collectAsStateWithLifecycle()
                 val lastTrainingReport by viewModel.lastTrainingReport.collectAsStateWithLifecycle()
+                val useNextGenCharacter by viewModel.useNextGenCharacter.collectAsStateWithLifecycle()
 
                 val activeCharacter = CareerCatalog.characterById(selectedCharId)
                 val activeSkills = careerEntities[selectedCharId]?.toSkills() ?: activeCharacter.baseSkills
@@ -74,7 +76,16 @@ class MainActivity : ComponentActivity() {
                             routeRecords = records,
                             onSelectCharacter = viewModel::selectCharacter,
                             onOpenCrag = { cragId -> viewModel.openCragPicker(cragId) },
-                            onOpenGuide = viewModel::openGuide
+                            onOpenGuide = viewModel::openGuide,
+                            onOpenLookDev = viewModel::openLookDev
+                        )
+                    }
+
+                    AppScreen.CharacterLookDev -> {
+                        CharacterLookDevScreen(
+                            useNextGen = useNextGenCharacter,
+                            onToggleNextGen = viewModel::setUseNextGenCharacter,
+                            onBack = viewModel::openHome
                         )
                     }
 
@@ -123,6 +134,7 @@ class MainActivity : ComponentActivity() {
                                 orbitPitchDeg = orbitPitchDeg,
                                 characterVisual = activeVisualProfile ?: currentVisual,
                                 trainingReport = lastTrainingReport,
+                                useNextGenCharacter = useNextGenCharacter,
                                 onPhysicsStep = viewModel::stepPhysicsFromGL,
                                 onJoystickDragStart = viewModel::onJoystickDragStart,
                                 onJoystickDrag = viewModel::onJoystickDrag,

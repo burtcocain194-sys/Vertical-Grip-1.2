@@ -62,7 +62,8 @@ data class RenderOverlayState(
     val cragPanX: Float = 14.5f,
     val cragZoom: Float = 1.0f,
     val cragSelectedRouteId: String? = null,
-    val cragRoutes: List<ClimbingRoute> = emptyList()
+    val cragRoutes: List<ClimbingRoute> = emptyList(),
+    val useNextGenCharacter: Boolean = true
 )
 
 internal class GlMesh(data: MeshData) {
@@ -353,6 +354,8 @@ class ClimbingGLRenderer(
     private val textures = ProceduralTextureSet()
     private val sceneryTex = SceneryTextureSet()
     private val charMeshes = CharacterMeshSet()
+    private val nextGenJulia = NextGenCharacterRenderer()
+    private val elenaRenderer = ElenaCharacterRenderer()
 
     // Scene meshes (refined high-resolution UV-mapped outdoor scenery!)
     private var cliffMesh: GlMesh? = null
@@ -387,6 +390,18 @@ class ClimbingGLRenderer(
     private var sauschwanzMesh: GlMesh? = null
     private val quickdrawEnvCache = HashMap<Long, Triple<Float, Float, Float>>()
     private val anchorEnvCache = HashMap<Long, Float>()
+    private val quickdrawPoses = HashMap<String, QuickdrawChainPose>()
+    private data class QuickdrawChainPose(
+        val hangerEye: Vec3,
+        val joint1: Vec3,
+        val joint2: Vec3,
+        val lowerCenter: Vec3,
+        val ropeSeat: Vec3,
+        val dir1: Vec3,
+        val dir2: Vec3,
+        val dir3: Vec3,
+        val qScale: Float
+    )
     private val mainRopeMesh = DynamicGlMesh()
     private val clipRopeMesh = DynamicGlMesh()
     private val topRopeMesh = DynamicGlMesh()
@@ -521,6 +536,8 @@ class ClimbingGLRenderer(
         balazucSlopeMesh = GlMesh(BalazucSceneryHelper.buildSteepSlopeMesh())
         balazucTrailMesh = GlMesh(BalazucSceneryHelper.buildSwitchbackTrailMesh())
         charMeshes.init()
+        nextGenJulia.init(context)
+        elenaRenderer.init(context)
         upperBinerFrameMesh = GlMesh(QuickdrawMeshBuilders.buildCarabinerFrame(isLowerRopeBiner = false))
         upperBinerGateMesh = GlMesh(QuickdrawMeshBuilders.buildCarabinerGate(isBent = false))
         lowerBinerFrameMesh = GlMesh(QuickdrawMeshBuilders.buildCarabinerFrame(isLowerRopeBiner = true))
@@ -968,16 +985,26 @@ class ClimbingGLRenderer(
             }
             if (isFpvClip) {
                 renderClipHandCloseUp(su, field, snap, state.characterVisual)
+            } else if (state.characterVisual?.characterId == "elena") {
+                renderElenaNextGen(field, snap, state.characterVisual)
+            } else if (state.useNextGenCharacter && (state.characterVisual?.characterId == "julia")) {
+                renderJuliaNextGen(field, snap, state.characterVisual)
             } else {
                 renderClimberHuman3D(su, field, snap, state.characterVisual, isFpvClip = false)
             }
         }
 
-        // 4. Soft chalk / splash particles
+        // 4. Translucent rock-dust smoke wisps (rebind solidProgram cleanly after GPU-skinned Elena!)
         if (!state.cragBrowseMode && snap.particles.isNotEmpty()) {
+            GLES30.glUseProgram(solidProgram)
+            setSolidGlobals(su, 1f, nature.fogColor, snap.elapsedMs * 0.001f)
+            su.bindNoTex()
             GLES30.glEnable(GLES30.GL_BLEND)
             GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
-            renderParticles(su, field, snap)
+            GLES30.glDepthMask(false)
+            renderParticles(su, field, snap, nature)
+            GLES30.glDepthMask(true)
+            su.setMaterialMode(0f)
             GLES30.glDisable(GLES30.GL_BLEND)
         }
     }
@@ -1149,55 +1176,99 @@ class ClimbingGLRenderer(
         return result
     }
 
+    /** Computes a right-handed column-major transform aligning local -Y along [downDir] and +X toward [gateRightHint]. */
+    private fun setLinkTransform(
+        out: FloatArray,
+        center: Vec3,
+        downDir: Vec3,
+        gateRightHint: Vec3,
+        scaleX: Float,
+        scaleY: Float,
+        scaleZ: Float
+    ) {
+        val axisY = (downDir * -1f).normalized()
+        var side = gateRightHint - axisY * (gateRightHint.x * axisY.x + gateRightHint.y * axisY.y + gateRightHint.z * axisY.z)
+        if (side.length() < 1e-4f) {
+            val fb = if (kotlin.math.abs(axisY.x) < 0.85f) Vec3(1f, 0f, 0f) else Vec3(0f, 0f, 1f)
+            side = fb - axisY * (fb.x * axisY.x + fb.y * axisY.y + fb.z * axisY.z)
+        }
+        val axisX = side.normalized()
+        val axisZ = Vec3(
+            axisX.y * axisY.z - axisX.z * axisY.y,
+            axisX.z * axisY.x - axisX.x * axisY.z,
+            axisX.x * axisY.y - axisX.y * axisY.x
+        ).normalized()
+
+        out[0] = axisX.x * scaleX; out[1] = axisX.y * scaleX; out[2] = axisX.z * scaleX; out[3] = 0f
+        out[4] = axisY.x * scaleY; out[5] = axisY.y * scaleY; out[6] = axisY.z * scaleY; out[7] = 0f
+        out[8] = axisZ.x * scaleZ; out[9] = axisZ.y * scaleZ; out[10] = axisZ.z * scaleZ; out[11] = 0f
+        out[12] = center.x;        out[13] = center.y;        out[14] = center.z;        out[15] = 1f
+    }
+
     /**
-     * Exact articulated rigid-chain pendulum center for the lower cobalt-blue carabiner.
-     * Both the dogbone sling and lower carabiner hang from the SAME rotated upper-biner pivot,
-     * eliminating gaps, shearing, or stretching during Klipp-Modus!
+     * Exact **3-link, 2-joint physical quickdraw chain** (Glied 1: upper green biner,
+     * Glied 2: white red-bar dogbone + keeper, Glied 3: lower blue biner).
+     * Swings horizontally/outward smoothly in response to real rope tension & pull vector!
      */
-    private fun quickdrawChainPose(
+    private fun solveQuickdraw3Link(
         field: RockSurfaceField,
         snap: PhysicsSnapshot,
-        bx: Float,
-        by: Float,
+        bolt: QuickdrawBolt,
         qScale: Float,
-        isTarget: Boolean
-    ): Triple<Vec3, Vec3, Vec3> {
-        val (_, hangerZ, lowerZ) = quickdrawWallEnvelope(field, snap.environmentTheme, bx, by)
-        val swingDeg = if (isTarget) snap.ropeClip.binerSwingAngleDeg else 0f
-        val pitchDeg = if (isTarget) snap.ropeClip.binerPitchDeg else 0f
-        val sr = Math.toRadians(swingDeg.toDouble()).toFloat()
-        // Negate pitchDeg around +X so downward arm swings FORWARD (+Z toward camera), never into rock
-        val pr = Math.toRadians(-pitchDeg.toDouble()).toFloat()
-        val cs = cos(sr); val ss = sin(sr)
-        val cp = cos(pr); val sp = sin(pr)
+        isTarget: Boolean,
+        isClipped: Boolean,
+        tieInPos: Vec3,
+        prevClippedPos: Vec3?,
+        nextClippedPos: Vec3?
+    ): QuickdrawChainPose {
+        val (_, hangerZ, lowerZ) = quickdrawWallEnvelope(field, snap.environmentTheme, bolt.x, bolt.y)
+        val hangerEye = Vec3(bolt.x, bolt.y - 0.010f * qScale, hangerZ + 0.036f * qScale)
+        val l1 = 0.078f * qScale // compact upper green carabiner span (hanger eye -> sling top)
+        val l2 = 0.094f * qScale // 10cm white dogbone sling span (joint1 -> joint2)
+        val l3 = 0.088f * qScale // compact lower blue rope carabiner span (joint2 -> bottom curve)
 
-        val eyePivot = Vec3(bx, by - 0.016f * qScale, hangerZ + 0.056f * qScale)
-        // Upper carabiner sits slightly tilted downward & forward from the steel hanger eye
-        val topRest = Vec3(0f, -0.058f * qScale, (lowerZ - eyePivot.z) * 0.22f)
-        val uSr = Math.toRadians((swingDeg * 0.28f).toDouble()).toFloat()
-        val uPr = Math.toRadians((-pitchDeg * 0.24f).toDouble()).toFloat()
-        val ucs = cos(uSr); val uss = sin(uSr)
-        val ucp = cos(uPr); val usp = sin(uPr)
-        val ty1 = topRest.y * ucp - topRest.z * usp
-        val tz1 = topRest.y * usp + topRest.z * ucp
-        val topBinerCenter = eyePivot + Vec3(topRest.x * ucs - ty1 * uss, topRest.x * uss + ty1 * ucs, tz1)
+        // Base natural hang direction slightly angled forward so links clear rock ledges cleanly
+        val wallFwdBias = ((lowerZ - hangerEye.z) * 0.65f).coerceIn(0.06f, 0.24f)
+        val restDir = Vec3(0f, -1f, wallFwdBias).normalized()
 
-        // Exact lower loop of the upper carabiner -> origin of the rigid dogbone + lower carabiner pendulum!
-        val slingTopOffset = Vec3(0f, -0.056f * qScale, 0.008f * qScale)
-        val sy1 = slingTopOffset.y * ucp - slingTopOffset.z * usp
-        val sz1 = slingTopOffset.y * usp + slingTopOffset.z * ucp
-        val slingTop = topBinerCenter + Vec3(slingTopOffset.x * ucs - sy1 * uss, slingTopOffset.x * uss + sy1 * ucs, sz1)
+        val forceDir: Vec3 = if (isClipped) {
+            val tension = snap.ropeTension.coerceIn(0.18f, 1.0f)
+            val fromAnchor = hangerEye + restDir * (l1 + l2 + l3 * 0.78f)
+            val upTarget = prevClippedPos ?: tieInPos
+            val downTarget = nextClippedPos ?: Vec3(bolt.x + 0.10f, 0.05f, hangerEye.z + 0.50f)
+            val pullUp = (upTarget - fromAnchor).normalized()
+            val pullDown = (downTarget - fromAnchor).normalized()
+            // Resultant rope force pulling on lower blue carabiner basket
+            val ropePullRaw = pullUp * (0.58f + tension * 0.72f) + pullDown * (0.36f + tension * 0.25f)
+            val ropePull = if (ropePullRaw.length() > 1e-4f) ropePullRaw.normalized() else restDir
+            val gravWeight = (1.15f - tension * 0.78f).coerceAtLeast(0.18f)
+            val pullWeight = 0.22f + tension * 1.65f
+            val combined = restDir * gravWeight + ropePull * pullWeight
+            val safeZ = maxOf(combined.z, 0.02f)
+            Vec3(combined.x, combined.y, safeZ).normalized()
+        } else if (isTarget) {
+            val sr = Math.toRadians(snap.ropeClip.binerSwingAngleDeg.toDouble()).toFloat()
+            val pr = Math.toRadians((-snap.ropeClip.binerPitchDeg).toDouble()).toFloat()
+            val cs = cos(sr); val ss = sin(sr)
+            val cp = cos(pr); val sp = sin(pr)
+            val dy1 = restDir.y * cp - restDir.z * sp
+            val dz1 = (restDir.y * sp + restDir.z * cp).coerceAtLeast(0.02f)
+            Vec3(restDir.x * cs - dy1 * ss, restDir.x * ss + dy1 * cs, dz1).normalized()
+        } else {
+            restDir
+        }
 
-        // Rigid pendulum length from upper basket down through the cream striped webbing into lower basket
-        val slingLen = 0.136f * qScale
-        val binerDrop = slingLen + 0.064f * qScale
-        val dzBase = (lowerZ - slingTop.z).coerceAtLeast(0.01f)
-        val dropRest = Vec3(0f, -binerDrop, dzBase * 0.45f)
-        val dy1 = dropRest.y * cp - dropRest.z * sp
-        val dz1 = (dropRest.y * sp + dropRest.z * cp).coerceAtLeast(dropRest.z - 0.008f)
-        val lowerCenter = slingTop + Vec3(dropRest.x * cs - dy1 * ss, dropRest.x * ss + dy1 * cs, dz1)
+        // Progressive 2-joint hinge articulation: Glied 1 resists most, Glied 2 bends more, Glied 3 aligns with pull!
+        val dir1 = (restDir * 0.62f + forceDir * 0.38f).let { Vec3(it.x, it.y, maxOf(it.z, 0.03f)).normalized() }
+        val dir2 = (restDir * 0.26f + forceDir * 0.74f).let { Vec3(it.x, it.y, maxOf(it.z, 0.03f)).normalized() }
+        val dir3 = forceDir
 
-        return Triple(topBinerCenter, slingTop, lowerCenter)
+        val joint1 = hangerEye + dir1 * l1
+        val joint2 = joint1 + dir2 * l2
+        val lowerCenter = joint2 + dir3 * (l3 * 0.50f)
+        // Exact inner bottom rope-bearing basket inside the forged blue carabiner!
+        val ropeSeat = joint2 + dir3 * (l3 * 0.88f)
+        return QuickdrawChainPose(hangerEye, joint1, joint2, lowerCenter, ropeSeat, dir1, dir2, dir3, qScale)
     }
 
     private fun quickdrawLowerCenter(
@@ -1207,17 +1278,27 @@ class ClimbingGLRenderer(
         by: Float,
         isTarget: Boolean
     ): Vec3 {
-        val isFpvClip = snap.ropeClip.isHoldingRope
-        val qScale = if (isTarget && isFpvClip) 1.38f else if (isTarget) 1.18f else 1.08f
-        return quickdrawChainPose(field, snap, bx, by, qScale, isTarget).third
+        snap.route.bolts.firstOrNull { kotlin.math.abs(it.x - bx) < 0.02f && kotlin.math.abs(it.y - by) < 0.02f }?.let { b ->
+            quickdrawPoses[b.id]?.let { return it.lowerCenter }
+        }
+        val (_, _, lowerZ) = quickdrawWallEnvelope(field, snap.environmentTheme, bx, by)
+        return Vec3(bx, by - 0.226f, lowerZ)
     }
 
     private fun renderQuickdrawsAndAnchor(su: SolidUniforms, field: RockSurfaceField, snap: PhysicsSnapshot) {
+        quickdrawPoses.clear()
         val targetBoltId = snap.ropeClip.nearbyBoltId
         val isFpvClip = snap.ropeClip.isHoldingRope
         val hasSiblings = snap.route.companionBolts.isNotEmpty()
         val mainCount = snap.route.bolts.size
         val totalCount = mainCount + if (hasSiblings) snap.route.companionBolts.size else 0
+        // Precompute tie-in & ordered clipped bolt positions for authentic 3-link rope-tension pull!
+        val pEnvZ = maxOf(
+            wallSurfaceZ(field, snap.environmentTheme, snap.pelvis.x, snap.pelvis.y),
+            wallSurfaceZ(field, snap.environmentTheme, snap.chest.x, snap.chest.y)
+        )
+        val tieInEst = Vec3(snap.pelvis.x, snap.pelvis.y, (smoothPelvisZ ?: (pEnvZ + 0.22f)).coerceAtLeast(pEnvZ + 0.18f))
+        val clippedSorted = snap.route.bolts.filter { !it.isAnchor && it.id in snap.clippedBoltIds }.sortedByDescending { it.y }
         for (bi in 0 until totalCount) {
             val isSiblingRoute = bi >= mainCount
             val bolt = if (isSiblingRoute) snap.route.companionBolts[bi - mainCount] else snap.route.bolts[bi]
@@ -1279,163 +1360,141 @@ class ClimbingGLRenderer(
                 drawEllipsoid(su, hanger, 0.044f, 0.032f, 0.016f, 0.66f, 0.69f, 0.72f, 0.22f)
                 drawSphere(su, hanger + Vec3(0f, 0f, 0.015f), 0.016f, 0.46f, 0.48f, 0.52f, 0.26f)
             } else {
-                // Authentic sport-climbing Expressschlinge modeled directly after the user's photo:
-                // Warm stainless teardrop hanger + hex nut, cobalt-blue forged D-carabiners,
-                // straight/bent polished silver gates, and off-white striped sewn webbing!
-                val qScale = if (isTarget && isFpvClip) 1.38f else if (isTarget) 1.18f else 1.08f
+                // Authentic compact 10cm 3-link sport-climbing Expressschlinge matching reference photos:
+                // Glied 1: Emerald GREEN anodized upper carabiner + silver gate & black hinge collar
+                // Glied 2: Crisp WHITE 10cm woven dogbone sling with 5 vivid RED bartack bars + contoured WHITE keeper
+                // Glied 3: Bright AZURE BLUE anodized lower carabiner + silver bent wire gate (TOP hinge!)
+                val qScale = if (isTarget && isFpvClip) 1.28f else if (isTarget) 1.06f else 1.00f
                 val hangerPlate = Vec3(bolt.x, bolt.y, hangerZ)
-                val swingDeg = if (isTarget) snap.ropeClip.binerSwingAngleDeg else 0f
-                val pitchDeg = if (isTarget) snap.ropeClip.binerPitchDeg else 0f
-                val twistYawDeg = -swingDeg * 0.30f
-                val (topBinerCenter, slingTop, lowerCenter) = quickdrawChainPose(field, snap, bolt.x, bolt.y, qScale, isTarget)
+                val clipIdx = clippedSorted.indexOfFirst { it.id == bolt.id }
+                val prevClippedPos = if (clipIdx > 0) {
+                    val nb = clippedSorted[clipIdx - 1]
+                    Vec3(nb.x, nb.y - 0.226f, quickdrawWallEnvelope(field, snap.environmentTheme, nb.x, nb.y).third)
+                } else null
+                val nextClippedPos = if (clipIdx >= 0 && clipIdx < clippedSorted.lastIndex) {
+                    val nb = clippedSorted[clipIdx + 1]
+                    Vec3(nb.x, nb.y - 0.226f, quickdrawWallEnvelope(field, snap.environmentTheme, nb.x, nb.y).third)
+                } else null
+
+                val pose = solveQuickdraw3Link(
+                    field = field,
+                    snap = snap,
+                    bolt = bolt,
+                    qScale = qScale,
+                    isTarget = isTarget,
+                    isClipped = isClipped,
+                    tieInPos = tieInEst,
+                    prevClippedPos = prevClippedPos,
+                    nextClippedPos = nextClippedPos
+                )
+                quickdrawPoses[bolt.id] = pose
+                val gateHint = Vec3(gateSign, 0f, 0f)
 
                 su.bindNoTex()
                 // Stainless expansion stud anchoring the hanger back into the rock behind any ledge
-                if (hangerZ > zBolt + 0.018f) {
+                if (hangerZ > zBolt + 0.015f) {
                     drawCylSegment(
                         su,
                         Vec3(bolt.x, bolt.y, zBolt - 0.05f),
-                        hangerPlate + Vec3(0f, 0f, 0.004f),
-                        0.015f * qScale, 0.66f, 0.65f, 0.62f, 0.28f
+                        hangerPlate + Vec3(0f, 0f, 0.003f),
+                        0.011f * qScale, 0.66f, 0.65f, 0.62f, 0.28f
                     )
                 }
 
-                // 1. Brushed warm-titanium teardrop hanger plate, washer, 6-sided hex nut & D-eye
-                drawEllipsoid(su, hangerPlate, 0.042f * qScale, 0.048f * qScale, 0.010f * qScale, 0.72f, 0.70f, 0.64f, 0.26f)
+                // 1. Compact brushed steel teardrop hanger plate, washer, 6-sided hex nut & D-eye
+                drawEllipsoid(su, hangerPlate, 0.030f * qScale, 0.035f * qScale, 0.007f * qScale, 0.72f, 0.70f, 0.66f, 0.26f)
                 drawCylSegment(
                     su,
-                    hangerPlate + Vec3(0f, 0.012f * qScale, 0.004f),
-                    hangerPlate + Vec3(0f, 0.012f * qScale, 0.015f * qScale),
-                    0.022f * qScale, 0.78f, 0.76f, 0.70f, 0.20f
+                    hangerPlate + Vec3(0f, 0.009f * qScale, 0.003f),
+                    hangerPlate + Vec3(0f, 0.009f * qScale, 0.011f * qScale),
+                    0.016f * qScale, 0.78f, 0.76f, 0.72f, 0.20f
                 )
                 hexNutMesh?.let { nut ->
                     Matrix.setIdentityM(modelMatrix, 0)
-                    Matrix.translateM(modelMatrix, 0, hangerPlate.x, hangerPlate.y + 0.012f * qScale, hangerPlate.z + 0.016f * qScale)
+                    Matrix.translateM(modelMatrix, 0, hangerPlate.x, hangerPlate.y + 0.009f * qScale, hangerPlate.z + 0.012f * qScale)
                     Matrix.rotateM(modelMatrix, 0, 90f, 1f, 0f, 0f)
-                    Matrix.scaleM(modelMatrix, 0, 0.016f * qScale, 0.014f * qScale, 0.016f * qScale)
-                    drawSolidMesh(su, nut, 0.80f, 0.77f, 0.68f, 0.18f)
+                    Matrix.scaleM(modelMatrix, 0, 0.0115f * qScale, 0.010f * qScale, 0.0115f * qScale)
+                    drawSolidMesh(su, nut, 0.80f, 0.78f, 0.74f, 0.18f)
                 }
-                drawSphere(su, hangerPlate + Vec3(0f, 0.012f * qScale, 0.029f * qScale), 0.009f * qScale, 0.56f, 0.55f, 0.52f, 0.24f)
+                drawSphere(su, hangerPlate + Vec3(0f, 0.009f * qScale, 0.021f * qScale), 0.0065f * qScale, 0.56f, 0.55f, 0.52f, 0.24f)
                 boltHangerEyeMesh?.let { eye ->
                     Matrix.setIdentityM(modelMatrix, 0)
-                    Matrix.translateM(modelMatrix, 0, hangerPlate.x, hangerPlate.y - 0.012f * qScale, hangerPlate.z + 0.004f)
+                    Matrix.translateM(modelMatrix, 0, hangerPlate.x, hangerPlate.y - 0.009f * qScale, hangerPlate.z + 0.003f)
                     Matrix.scaleM(modelMatrix, 0, qScale, qScale, qScale)
                     drawSolidMesh(su, eye, 0.76f, 0.76f, 0.74f, 0.18f)
                 }
 
-                // 2. Upper anodized deep cobalt-blue D-carabiner + straight polished silver gate
-                val upperRotY = (if (gateSign > 0f) 0f else 180f) + twistYawDeg * 0.35f
-                val upperSwing = swingDeg * 0.28f
-                val upperPitch = -pitchDeg * 0.24f
+                // 2. Glied 1: Upper anodized EMERALD GREEN carabiner + straight silver gate + black hinge collar
+                val greenR = 0.20f; val greenG = 0.58f; val greenB = 0.27f
+                val topCenter = (pose.hangerEye + pose.joint1) * 0.5f
+                val topScale = 1.0f * qScale
                 upperBinerFrameMesh?.let { frame ->
-                    Matrix.setIdentityM(modelMatrix, 0)
-                    Matrix.translateM(modelMatrix, 0, topBinerCenter.x, topBinerCenter.y, topBinerCenter.z)
-                    Matrix.rotateM(modelMatrix, 0, upperSwing, 0f, 0f, 1f)
-                    Matrix.rotateM(modelMatrix, 0, upperPitch, 1f, 0f, 0f)
-                    Matrix.rotateM(modelMatrix, 0, upperRotY, 0f, 1f, 0f)
-                    Matrix.scaleM(modelMatrix, 0, 0.94f * qScale, 0.94f * qScale, 0.94f * qScale)
-                    drawSolidMesh(su, frame, 0.09f, 0.18f, 0.62f, 0.15f)
+                    setLinkTransform(modelMatrix, topCenter, pose.dir1, gateHint, topScale, topScale, topScale)
+                    drawSolidMesh(su, frame, greenR, greenG, greenB, 0.14f)
                 }
                 upperBinerGateMesh?.let { gate ->
-                    Matrix.setIdentityM(modelMatrix, 0)
-                    Matrix.translateM(modelMatrix, 0, topBinerCenter.x, topBinerCenter.y, topBinerCenter.z)
-                    Matrix.rotateM(modelMatrix, 0, upperSwing, 0f, 0f, 1f)
-                    Matrix.rotateM(modelMatrix, 0, upperPitch, 1f, 0f, 0f)
-                    Matrix.rotateM(modelMatrix, 0, upperRotY, 0f, 1f, 0f)
-                    Matrix.scaleM(modelMatrix, 0, 0.94f * qScale, 0.94f * qScale, 0.94f * qScale)
-                    drawSolidMesh(su, gate, 0.85f, 0.88f, 0.92f, 0.12f)
+                    setLinkTransform(modelMatrix, topCenter, pose.dir1, gateHint, topScale, topScale, topScale)
+                    drawSolidMesh(su, gate, 0.85f, 0.88f, 0.91f, 0.11f)
                 }
+                // Black anodized hinge collar sleeve at lower end of green carabiner gate (Bild 4!)
+                setLinkTransform(modelMatrix, topCenter, pose.dir1, gateHint, topScale, topScale, topScale)
+                Matrix.translateM(modelMatrix, 0, 0.020f, -0.025f, 0f)
+                Matrix.scaleM(modelMatrix, 0, 0.0068f, 0.0102f, 0.0068f)
+                drawSolidMesh(su, sphereMesh!!, 0.08f, 0.09f, 0.11f, 0.30f)
 
-                // 3. Flat off-white sewn nylon dogbone sling with 3 dark stripes + 4 black bar-tacks!
-                val sRad = Math.toRadians(swingDeg.toDouble()).toFloat()
-                val pRad = Math.toRadians((-pitchDeg).toDouble()).toFloat()
-                val sCos = cos(sRad); val sSin = sin(sRad)
-                val pCos = cos(pRad); val pSin = sin(pRad)
-                val topLoopY = 0.064f * qScale
-                val loopY1 = topLoopY * pCos
-                val loopZ1 = topLoopY * pSin
-                val slingBot = lowerCenter + Vec3(-loopY1 * sSin, loopY1 * sCos, loopZ1)
-                val slingMid = (slingTop + slingBot) * 0.5f
-                val slingVec = slingTop - slingBot
-                val slingLen = slingVec.length().coerceAtLeast(0.08f)
-                val slingDir = slingVec * (1f / slingLen)
-                val slingTiltXDeg = Math.toDegrees(kotlin.math.atan2(slingVec.z.toDouble(), slingVec.y.toDouble().coerceAtLeast(0.02))).toFloat()
-                val slingTiltZDeg = (-Math.toDegrees(kotlin.math.atan2(slingVec.x.toDouble(), slingVec.y.toDouble().coerceAtLeast(0.02)))).toFloat()
-                val slingScaleY = slingLen / 0.144f
-
+                // 3. Glied 2: Crisp WHITE 10cm woven dogbone sling with 5 vivid RED horizontal bar-tacks
+                val slingMid = (pose.joint1 + pose.joint2) * 0.5f
+                val slingLen = (pose.joint2 - pose.joint1).length().coerceAtLeast(0.06f)
+                val slingScaleY = slingLen / 0.090f
                 su.bindUvTex(textures.dogboneSling, 1.0f, 0.96f)
                 dogboneSlingMesh?.let { sling ->
-                    Matrix.setIdentityM(modelMatrix, 0)
-                    Matrix.translateM(modelMatrix, 0, slingMid.x, slingMid.y, slingMid.z)
-                    Matrix.rotateM(modelMatrix, 0, slingTiltZDeg, 0f, 0f, 1f)
-                    Matrix.rotateM(modelMatrix, 0, slingTiltXDeg, 1f, 0f, 0f)
-                    Matrix.rotateM(modelMatrix, 0, twistYawDeg * 0.45f, 0f, 1f, 0f)
-                    Matrix.scaleM(modelMatrix, 0, qScale * 1.04f, slingScaleY, qScale * 1.04f)
-                    // Constant authentic off-white dogbone webbing color (never shifts when clipped)
-                    drawSolidMesh(su, sling, 0.98f, 0.97f, 0.93f, 0.90f)
+                    setLinkTransform(modelMatrix, slingMid, pose.dir2, gateHint, qScale * 1.04f, slingScaleY, qScale * 1.04f)
+                    drawSolidMesh(su, sling, 1.0f, 1.0f, 1.0f, 0.86f)
                 }
                 su.bindNoTex()
-                // Compact dark-charcoal rubber keeper collar holding the lower carabiner neatly aligned
+                // Contoured MATTE WHITE flared rubber keeper collar stabilizing lower blue carabiner
+                setLinkTransform(modelMatrix, pose.joint2 + pose.dir2 * (0.004f * qScale), pose.dir2, gateHint, qScale, qScale, qScale)
+                Matrix.scaleM(modelMatrix, 0, 0.0142f, 0.0155f, 0.0085f)
+                drawSolidMesh(su, sphereMesh!!, 0.95f, 0.95f, 0.93f, 0.68f)
                 drawCylSegment(
                     su,
-                    slingBot + slingDir * (0.015f * qScale),
-                    slingBot - slingDir * (0.012f * qScale),
-                    0.016f * qScale, 0.14f, 0.15f, 0.18f, 0.84f
+                    pose.joint2 - pose.dir2 * (0.011f * qScale),
+                    pose.joint2 + pose.dir2 * (0.010f * qScale),
+                    0.0118f * qScale, 0.94f, 0.94f, 0.92f, 0.70f
                 )
 
-                // 4. Lower forged cobalt-blue rope carabiner + curved ergonomic bent silver gate (constant color!)
-                val metalR = 0.10f
-                val metalG = 0.21f
-                val metalB = 0.68f
-                val gR = 0.88f
-                val gG = 0.90f
-                val gB = 0.94f
-                val lowerRotY = (if (gateSign > 0f) 0f else 180f) + twistYawDeg
-                val openAngleDeg = if (isTarget && isFpvClip) snap.ropeClip.gateOpenAngleDeg.coerceIn(0f, 36f) else 0f
+                // 4. Glied 3: Lower anodized AZURE BLUE carabiner + bent silver gate (TOP hinge -> Bild 4!)
+                val blueR = 0.05f; val blueG = 0.44f; val blueB = 0.80f
+                val gR = 0.85f; val gG = 0.88f; val gB = 0.91f
+                val openAngleDeg = if (isTarget) snap.ropeClip.gateOpenAngleDeg.coerceIn(0f, 44f) else 0f
 
                 lowerBinerFrameMesh?.let { frame ->
-                    Matrix.setIdentityM(modelMatrix, 0)
-                    Matrix.translateM(modelMatrix, 0, lowerCenter.x, lowerCenter.y, lowerCenter.z)
-                    Matrix.rotateM(modelMatrix, 0, swingDeg, 0f, 0f, 1f)
-                    Matrix.rotateM(modelMatrix, 0, -pitchDeg, 1f, 0f, 0f)
-                    Matrix.rotateM(modelMatrix, 0, lowerRotY, 0f, 1f, 0f)
-                    Matrix.scaleM(modelMatrix, 0, qScale, qScale, qScale)
-                    drawSolidMesh(su, frame, metalR, metalG, metalB, 0.13f)
+                    setLinkTransform(modelMatrix, pose.lowerCenter, pose.dir3, gateHint, qScale, qScale, qScale)
+                    drawSolidMesh(su, frame, blueR, blueG, blueB, 0.13f)
                 }
                 lowerBinerGateMesh?.let { gate ->
-                    Matrix.setIdentityM(modelMatrix, 0)
-                    Matrix.translateM(modelMatrix, 0, lowerCenter.x, lowerCenter.y, lowerCenter.z)
-                    Matrix.rotateM(modelMatrix, 0, swingDeg, 0f, 0f, 1f)
-                    Matrix.rotateM(modelMatrix, 0, -pitchDeg, 1f, 0f, 0f)
-                    Matrix.rotateM(modelMatrix, 0, lowerRotY, 0f, 1f, 0f)
+                    setLinkTransform(modelMatrix, pose.lowerCenter, pose.dir3, gateHint, qScale, qScale, qScale)
                     if (openAngleDeg != 0f) {
-                        val hx = 0.033f * qScale
-                        val hy = -0.044f * qScale
+                        // Hinge strictly at TOP lug directly below keeper, swinging bottom tip INWARD (-openAngleDeg)
+                        val hx = 0.024f
+                        val hy = 0.027f
                         Matrix.translateM(modelMatrix, 0, hx, hy, 0f)
-                        Matrix.rotateM(modelMatrix, 0, openAngleDeg, 0f, 0f, 1f)
+                        Matrix.rotateM(modelMatrix, 0, -openAngleDeg, 0f, 0f, 1f)
                         Matrix.translateM(modelMatrix, 0, -hx, -hy, 0f)
                     }
-                    Matrix.scaleM(modelMatrix, 0, qScale, qScale, qScale)
-                    drawSolidMesh(su, gate, gR, gG, gB, 0.12f)
+                    drawSolidMesh(su, gate, gR, gG, gB, 0.11f)
                 }
-                // Hinge pin & keylock nose rivets locked onto the swinging rotated carabiner frame
-                Matrix.setIdentityM(modelMatrix, 0)
-                Matrix.translateM(modelMatrix, 0, lowerCenter.x, lowerCenter.y, lowerCenter.z)
-                Matrix.rotateM(modelMatrix, 0, swingDeg, 0f, 0f, 1f)
-                Matrix.rotateM(modelMatrix, 0, -pitchDeg, 1f, 0f, 0f)
-                Matrix.rotateM(modelMatrix, 0, lowerRotY, 0f, 1f, 0f)
-                Matrix.translateM(modelMatrix, 0, 0.033f * qScale, -0.045f * qScale, 0f)
-                Matrix.scaleM(modelMatrix, 0, 0.0086f * qScale, 0.0086f * qScale, 0.0086f * qScale)
+                // Dark metal hinge pin at TOP lug (facing white dogbone)
+                setLinkTransform(modelMatrix, pose.lowerCenter, pose.dir3, gateHint, qScale, qScale, qScale)
+                Matrix.translateM(modelMatrix, 0, 0.024f, 0.027f, 0f)
+                Matrix.scaleM(modelMatrix, 0, 0.0056f, 0.0056f, 0.0056f)
                 drawSolidMesh(su, sphereMesh!!, 0.16f, 0.18f, 0.22f, 0.20f)
 
-                Matrix.setIdentityM(modelMatrix, 0)
-                Matrix.translateM(modelMatrix, 0, lowerCenter.x, lowerCenter.y, lowerCenter.z)
-                Matrix.rotateM(modelMatrix, 0, swingDeg, 0f, 0f, 1f)
-                Matrix.rotateM(modelMatrix, 0, -pitchDeg, 1f, 0f, 0f)
-                Matrix.rotateM(modelMatrix, 0, lowerRotY, 0f, 1f, 0f)
-                Matrix.translateM(modelMatrix, 0, 0.035f * qScale, 0.046f * qScale, 0f)
-                Matrix.scaleM(modelMatrix, 0, 0.0084f * qScale, 0.0084f * qScale, 0.0084f * qScale)
-                drawSolidMesh(su, sphereMesh!!, metalR * 1.15f, metalG * 1.15f, metalB, 0.14f)
+                // Keylock nose rivet at BOTTOM (where bent wire gate snaps closed)
+                setLinkTransform(modelMatrix, pose.lowerCenter, pose.dir3, gateHint, qScale, qScale, qScale)
+                Matrix.translateM(modelMatrix, 0, 0.021f, -0.021f, 0f)
+                Matrix.scaleM(modelMatrix, 0, 0.0054f, 0.0054f, 0.0054f)
+                drawSolidMesh(su, sphereMesh!!, blueR * 1.15f, blueG * 1.15f, blueB, 0.14f)
             }
         }
     }
@@ -1549,9 +1608,12 @@ class ClimbingGLRenderer(
                 } else null
             }
             snapConfirm -> {
-                val lc = quickdrawLowerCenter(field, snap, snapBolt.x, snapBolt.y, isTarget = true)
-                // Resting cleanly inside the swinging lower basket right after the click!
-                Vec3(lc.x - 0.008f, lc.y - 0.088f, lc.z)
+                val sb = snap.route.bolts.firstOrNull { kotlin.math.abs(it.x - snapBolt.x) < 0.02f && kotlin.math.abs(it.y - snapBolt.y) < 0.02f }
+                val seat = sb?.let { quickdrawPoses[it.id]?.ropeSeat }
+                seat ?: run {
+                    val lc = quickdrawLowerCenter(field, snap, snapBolt.x, snapBolt.y, isTarget = true)
+                    Vec3(lc.x, lc.y - 0.038f, lc.z)
+                }
             }
             else -> null
         }
@@ -1590,15 +1652,23 @@ class ClimbingGLRenderer(
                     pts += saddle + Vec3(0f, 0.014f, -0.008f)
                     pts += saddle + Vec3(0.028f, -0.004f, 0.004f)
                 } else {
-                    val (_, _, bLowerZ) = quickdrawWallEnvelope(field, snap.environmentTheme, b.x, b.y)
-                    pts += Vec3(b.x, b.y - 0.245f, bLowerZ)
+                    val seat = quickdrawPoses[b.id]?.ropeSeat
+                    if (seat != null) {
+                        pts += seat
+                    } else {
+                        val (_, _, bLowerZ) = quickdrawWallEnvelope(field, snap.environmentTheme, b.x, b.y)
+                        pts += Vec3(b.x, b.y - 0.226f, bLowerZ)
+                    }
                 }
             }
             val groundX = clipped.lastOrNull()?.x ?: snap.pelvis.x
             val groundZ = if (snap.isStandingOnGround) {
                 pelvisZ
             } else {
-                wallSurfaceZ(field, snap.environmentTheme, groundX, 0.1f) + 0.44f
+                maxOf(
+                    wallSurfaceZ(field, snap.environmentTheme, groundX, 0.1f),
+                    wallSurfaceZ(field, snap.environmentTheme, groundX, 0.9f)
+                ) + 0.56f
             }
             pts += Vec3(groundX + 0.10f, 0.02f, groundZ)
             pts
@@ -1779,6 +1849,260 @@ class ClimbingGLRenderer(
      * Uses rigid torso-anchored neck/head, rounded shoulder girdle & pelvis/glutes, midpoint rock Z clearance,
      * and FPV translucency on torso/neck/head during quickdraw clipping so the carabiner stays 100% unobstructed.
      */
+    /**
+     * Renders **Julia** using the Next-Gen OpenGL ES 3.0 PBR & 2-pass alpha-cutout hair-card
+     * prototype driven by the live biomechanical [ClimbingPostureSolver] (straight arms on overhangs,
+     * bent arms on slabs/Platte, authentic CoM shift over active footholds).
+     */
+    private fun renderJuliaNextGen(
+        field: RockSurfaceField,
+        snap: PhysicsSnapshot,
+        visual: CharacterVisualProfile?
+    ) {
+        val hs = (visual?.heightScale ?: 1.0f).coerceIn(0.75f, 1.15f)
+        fun wZ(x: Float, y: Float): Float = wallSurfaceZ(field, snap.environmentTheme, x, y)
+        fun limbPos(type: LimbType, fallbackX: Float, fallbackY: Float): Vec3 {
+            val l = snap.limbs[type]
+            val p = l?.position ?: Vec2(fallbackX, fallbackY)
+            val clearance = if (snap.isStandingOnGround && !type.isHand) 0.56f else if (type.isHand) 0.08f else 0.09f
+            return Vec3(p.x, p.y, wZ(p.x, p.y) + clearance)
+        }
+        val targets = ClimbingPostureSolver.LimbTargets(
+            handL = limbPos(LimbType.LEFT_HAND, snap.pelvis.x - 0.24f, snap.pelvis.y + 0.65f),
+            handR = limbPos(LimbType.RIGHT_HAND, snap.pelvis.x + 0.24f, snap.pelvis.y + 0.72f),
+            footL = limbPos(LimbType.LEFT_FOOT, snap.pelvis.x - 0.16f, (snap.pelvis.y - 0.80f).coerceAtLeast(0.05f)),
+            footR = limbPos(LimbType.RIGHT_FOOT, snap.pelvis.x + 0.16f, (snap.pelvis.y - 0.76f).coerceAtLeast(0.05f)),
+            footLWeight = if (snap.limbs[LimbType.LEFT_FOOT]?.attachedHoldId != null) 1.0f else 0.35f,
+            footRWeight = if (snap.limbs[LimbType.RIGHT_FOOT]?.attachedHoldId != null) 1.0f else 0.35f
+        )
+        val posture = ClimbingPostureSolver.solve(
+            targets = targets,
+            heightScale = hs,
+            fatigueSag = (1f - snap.coreTension).coerceIn(0f, 1f),
+            isStandingNeutral = snap.isStandingOnGround
+        )
+        // Enforce comfortable standing clearance away from the wall on start/finish
+        val shiftZ = if (snap.isStandingOnGround) {
+            val minStandZ = maxOf(
+                wZ(posture.pelvis.x, 0.25f) + 0.62f,
+                wZ(posture.pelvis.x, posture.pelvis.y) + 0.56f,
+                wZ(posture.head.x, posture.head.y) + 0.52f
+            )
+            (minStandZ - posture.pelvis.z).coerceAtLeast(0f)
+        } else 0f
+        val finalPosture = if (shiftZ > 0.001f) {
+            val dz = Vec3(0f, 0f, shiftZ)
+            posture.copy(
+                pelvis = posture.pelvis + dz,
+                chest = posture.chest + dz,
+                neckBase = posture.neckBase + dz,
+                head = posture.head + dz,
+                shoulderL = posture.shoulderL + dz,
+                shoulderR = posture.shoulderR + dz,
+                elbowL = posture.elbowL + dz,
+                elbowR = posture.elbowR + dz,
+                handL = posture.handL + dz,
+                handR = posture.handR + dz,
+                hipL = posture.hipL + dz,
+                hipR = posture.hipR + dz,
+                kneeL = posture.kneeL + dz,
+                kneeR = posture.kneeR + dz,
+                footL = posture.footL + dz,
+                footR = posture.footR + dz
+            )
+        } else posture
+
+        nextGenJulia.render(
+            vpMatrix = vpMatrix,
+            camPos = lastCamPos,
+            sunDir = sunDir,
+            posture = finalPosture,
+            faceTowardPositiveZ = false,
+            heightScale = hs,
+            hairSwayX = snap.hairSwayX,
+            hairSwayY = snap.hairSwayY,
+            hairBounce = snap.hairBounce,
+            elapsedSec = snap.elapsedMs * 0.001f,
+            chalkAmount = 0.45f,
+            wearsHarness = snap.hasRope,
+            harnessWebbingTexId = textures.harnessWebbing
+        )
+    }
+
+    /**
+     * Renders **Elena (22 J., Pro-Alpin)** using her continuous 16-bone GPU-skinned body,
+     * watertight fixed high-ponytail hood (NO physics!), strict wall-facing orientation (-Z),
+     * real ground height contact (`BalazucSceneryHelper.groundHeight`), free unattached limbs
+     * that do NOT stick to the wall unless placed/gripped, and skill-coupled CoM posture.
+     */
+    private fun renderElenaNextGen(
+        field: RockSurfaceField,
+        snap: PhysicsSnapshot,
+        visual: CharacterVisualProfile?
+    ) {
+        val hs = (visual?.heightScale ?: 0.97f).coerceIn(0.75f, 1.15f)
+        fun wZ(x: Float, y: Float): Float = wallSurfaceZ(field, snap.environmentTheme, x, y)
+        val isBalazuc = snap.route.cragId == BalazucGeometry.CRAG_ID
+
+        // Compute full rock-wall envelope clearance matching renderClimberHuman3D so Elena never clips
+        val basePx = snap.pelvis.x
+        val basePy = snap.pelvis.y
+        val footZoneWall = maxOf(
+            wZ(basePx, 0.18f),
+            wZ(basePx - 0.22f, 0.20f),
+            wZ(basePx + 0.22f, 0.20f),
+            wZ(basePx, 0.48f)
+        )
+        val torsoWall = maxOf(
+            wZ(basePx, basePy),
+            wZ(basePx - 0.18f, basePy),
+            wZ(basePx + 0.18f, basePy),
+            wZ(snap.chest.x, snap.chest.y)
+        )
+        val headProbeY = (snap.chest.y + 0.36f * hs).coerceAtLeast(1.45f)
+        val headWall = maxOf(
+            wZ(snap.chest.x, headProbeY),
+            wZ(snap.chest.x - 0.16f, headProbeY),
+            wZ(snap.chest.x + 0.16f, headProbeY)
+        )
+        val groundPlaneZ = maxOf(
+            footZoneWall + 0.62f,
+            torsoWall + 0.56f,
+            headWall + 0.52f
+        )
+        val groundY = if (isBalazuc) BalazucSceneryHelper.groundHeight(basePx, groundPlaneZ) + 0.03f else 0f
+
+        fun isGrippedOnRock(type: LimbType): Boolean {
+            val ls = snap.limbs[type] ?: return false
+            return ls.isAttached && ls.attachedHoldId != "ground"
+        }
+
+        fun resolveLimbTarget(type: LimbType, fallbackX: Float, fallbackY: Float): Vec3 {
+            val ls = snap.limbs[type]
+            val p = ls?.position ?: Vec2(fallbackX, fallbackY)
+            // When standing on ground: keep unattached hands relaxed beside hips (NOT stuck to wall!),
+            // and plant unattached feet visibly ON TOP of the real ground surface!
+            if (snap.isStandingOnGround) {
+                if (type.isHand && !isGrippedOnRock(type) && ls?.isDragging != true) {
+                    val sideX = if (type == LimbType.LEFT_HAND) -0.21f * hs else 0.21f * hs
+                    return Vec3(
+                        basePx + sideX,
+                        groundY + (ElenaSkinnedModel.HIP_Y - 0.05f) * hs,
+                        groundPlaneZ + 0.03f
+                    )
+                }
+                if (!type.isHand && !isGrippedOnRock(type) && ls?.isDragging != true) {
+                    val sideX = if (type == LimbType.LEFT_FOOT) -0.105f * hs else 0.105f * hs
+                    val footZ = groundPlaneZ
+                    val localGroundY = if (isBalazuc) BalazucSceneryHelper.groundHeight(basePx + sideX, footZ) + 0.03f else 0f
+                    return Vec3(basePx + sideX, localGroundY + ElenaSkinnedModel.ANKLE_Y * hs, footZ)
+                }
+            }
+            // During climbing: feet resting on ground stay on groundY; gripped limbs touch rock surface;
+            // free or dragging limbs hover naturally in front of the rock wall!
+            val footFloorZ = if (isBalazuc) maxOf(groundPlaneZ, wZ(p.x, p.y) + 0.06f) else groundPlaneZ
+            val localGroundY = if (isBalazuc) BalazucSceneryHelper.groundHeight(p.x, footFloorZ) + 0.03f else 0f
+            if (!type.isHand && ls?.attachedHoldId == "ground") {
+                return Vec3(p.x, localGroundY + ElenaSkinnedModel.ANKLE_Y * hs, groundPlaneZ)
+            }
+            val clearance = when {
+                isGrippedOnRock(type) -> if (type.isHand) 0.045f else 0.055f
+                ls?.isDragging == true -> 0.14f
+                else -> 0.22f
+            }
+            val clampedY = if (!type.isHand) maxOf(p.y, localGroundY + ElenaSkinnedModel.ANKLE_Y * hs) else p.y
+            return Vec3(p.x, clampedY, wZ(p.x, clampedY) + clearance)
+        }
+
+        val handTargetL = resolveLimbTarget(LimbType.LEFT_HAND, basePx - 0.22f, basePy + 0.65f)
+        val handTargetR = resolveLimbTarget(LimbType.RIGHT_HAND, basePx + 0.22f, basePy + 0.72f)
+        val footTargetL = resolveLimbTarget(LimbType.LEFT_FOOT, basePx - 0.12f, groundY + ElenaSkinnedModel.ANKLE_Y * hs)
+        val footTargetR = resolveLimbTarget(LimbType.RIGHT_FOOT, basePx + 0.12f, groundY + ElenaSkinnedModel.ANKLE_Y * hs)
+
+        val targets = ClimbingPostureSolver.LimbTargets(
+            handL = handTargetL,
+            handR = handTargetR,
+            footL = footTargetL,
+            footR = footTargetR,
+            footLWeight = if (isGrippedOnRock(LimbType.LEFT_FOOT)) 1.0f else 0.35f,
+            footRWeight = if (isGrippedOnRock(LimbType.RIGHT_FOOT)) 1.0f else 0.35f
+        )
+        val mf = snap.muscleFatigue
+        val avgEnergy = ((mf.forearm + mf.upperArm + mf.thigh + mf.calf + mf.core) / 500f).coerceIn(0f, 1f)
+        val solved = ClimbingPostureSolver.solve(
+            targets = targets,
+            heightScale = hs,
+            fatigueSag = (1f - snap.coreTension).coerceIn(0f, 1f),
+            isStandingNeutral = snap.isStandingOnGround,
+            strengthFactor = visual?.strengthFactor ?: 0.72f,
+            flexibilityFactor = visual?.flexibilityFactor ?: 0.65f,
+            energyFactor = avgEnergy,
+            momentumVec = ClimbingPostureSolver.Vec2Like(snap.pelvisVelocity.x, snap.pelvisVelocity.y)
+        )
+
+        // When standing peacefully on the ground, keep Elena's pelvis strictly above real groundY
+        // so her climbing shoes sit cleanly ON TOP of the cobblestones instead of sinking in!
+        val finalPosture = if (snap.isStandingOnGround) {
+            val standingPelvisY = groundY + ElenaSkinnedModel.PELVIS_Y * hs
+            solved.copy(
+                overhangFactor = 0f,
+                slabFactor = 0f,
+                pelvis = Vec3(basePx, standingPelvisY, groundPlaneZ),
+                chest = Vec3(basePx, standingPelvisY + (ElenaSkinnedModel.SPINE_Y - ElenaSkinnedModel.PELVIS_Y) * hs, groundPlaneZ),
+                spineDir = Vec3(0f, 1f, 0f),
+                torsoFwd = Vec3(0f, 0f, -1f)
+            )
+        } else {
+            // Enforce generous rock-wall clearance while climbing so Elena never clips into limestone
+            val minClearZ = maxOf(
+                wZ(solved.pelvis.x, solved.pelvis.y) + 0.24f,
+                wZ(solved.chest.x, solved.chest.y) + 0.22f
+            )
+            val shiftZ = (minClearZ - solved.pelvis.z).coerceAtLeast(0f)
+            if (shiftZ > 0.001f) {
+                val dz = Vec3(0f, 0f, shiftZ)
+                solved.copy(
+                    pelvis = solved.pelvis + dz,
+                    chest = solved.chest + dz,
+                    neckBase = solved.neckBase + dz,
+                    head = solved.head + dz,
+                    shoulderL = solved.shoulderL + dz,
+                    shoulderR = solved.shoulderR + dz,
+                    elbowL = solved.elbowL + dz,
+                    elbowR = solved.elbowR + dz,
+                    handL = solved.handL + dz,
+                    handR = solved.handR + dz,
+                    hipL = solved.hipL + dz,
+                    hipR = solved.hipR + dz,
+                    kneeL = solved.kneeL + dz,
+                    kneeR = solved.kneeR + dz,
+                    footL = solved.footL + dz,
+                    footR = solved.footR + dz
+                )
+            } else solved
+        }
+
+        elenaRenderer.render(
+            vpMatrix = vpMatrix,
+            camPos = lastCamPos,
+            sunDir = sunDir,
+            targetPosture = finalPosture,
+            faceWallNegativeZ = true,
+            heightScale = hs,
+            elapsedSec = snap.elapsedMs * 0.001f,
+            chalkAmount = 0.44f,
+            wearsHarness = snap.hasRope,
+            harnessWebbingTexId = textures.harnessWebbing,
+            enableSmoothing = true,
+            handTargetOverrideL = if (snap.isStandingOnGround) handTargetL else null,
+            handTargetOverrideR = if (snap.isStandingOnGround) handTargetR else null,
+            footTargetOverrideL = if (snap.isStandingOnGround) footTargetL else null,
+            footTargetOverrideR = if (snap.isStandingOnGround) footTargetR else null,
+            wallZFn = { x, y -> wZ(x, y) },
+            groundYFn = { x, z -> if (isBalazuc) BalazucSceneryHelper.groundHeight(x, z) + 0.03f else 0f }
+        )
+    }
+
     private fun renderClimberHuman3D(
         su: SolidUniforms,
         field: RockSurfaceField,
@@ -1817,45 +2141,64 @@ class ClimbingGLRenderer(
             snap.wallSwingOffset * 0.72f
         } else 0f
         val feetOnGround = snap.limbs.values.count { !it.type.isHand && it.attachedHoldId == "ground" }
-        val groundPlaneZ = wallZ(basePelvisX, 0.20f) + 0.44f
         val hipSag = if (isCheeringOrJumping || snap.isStandingOnGround) 0f else (1f - snap.coreTension) * 0.05f + hangSwing
         val chestSag = if (isCheeringOrJumping || snap.isStandingOnGround) 0f else (1f - snap.coreTension) * 0.025f + hangSwing
 
         // Macro true-MAX rock envelope keeps climber realistically close to the limestone without sinking inside!
         val midTorsoX = (basePelvisX + baseChestX) * 0.5f
         val midTorsoY = (basePelvisY + baseChestY) * 0.5f
+        val footZoneWall = maxOf(
+            wallZ(basePelvisX, 0.18f),
+            wallZ(basePelvisX - 0.22f, 0.20f),
+            wallZ(basePelvisX + 0.22f, 0.20f),
+            wallZ(basePelvisX, 0.48f)
+        )
         val pelvisWall = maxOf(
             wallZ(basePelvisX, basePelvisY),
-            wallZ(basePelvisX - 0.16f, basePelvisY),
-            wallZ(basePelvisX + 0.16f, basePelvisY),
-            wallZ(basePelvisX, basePelvisY - 0.10f)
+            wallZ(basePelvisX - 0.18f, basePelvisY),
+            wallZ(basePelvisX + 0.18f, basePelvisY),
+            wallZ(basePelvisX, basePelvisY - 0.12f)
         )
         val chestWall = maxOf(
             wallZ(baseChestX, baseChestY),
-            wallZ(baseChestX - 0.18f, baseChestY),
-            wallZ(baseChestX + 0.18f, baseChestY),
-            wallZ(baseChestX, baseChestY + 0.10f)
+            wallZ(baseChestX - 0.20f, baseChestY),
+            wallZ(baseChestX + 0.20f, baseChestY),
+            wallZ(baseChestX, baseChestY + 0.12f)
         )
         val midWall = maxOf(
             wallZ(midTorsoX, midTorsoY),
-            wallZ(midTorsoX - 0.16f, midTorsoY),
-            wallZ(midTorsoX + 0.16f, midTorsoY)
+            wallZ(midTorsoX - 0.18f, midTorsoY),
+            wallZ(midTorsoX + 0.18f, midTorsoY)
+        )
+        val standingHeadProbeY = (baseChestY + 0.36f * hs).coerceAtLeast(1.45f)
+        val standingHeadWall = maxOf(
+            wallZ(baseChestX, standingHeadProbeY),
+            wallZ(baseChestX - 0.16f, standingHeadProbeY),
+            wallZ(baseChestX + 0.16f, standingHeadProbeY),
+            wallZ(baseChestX, standingHeadProbeY + 0.16f)
         )
         val torsoEnvelopeZ = maxOf(pelvisWall, chestWall, midWall)
+        // Standing start clearance uses the FULL body rock envelope (feet -> pelvis -> chest -> head)
+        // so climbers ALWAYS stand comfortably clear of any lower ledge/bulge and never clip into the wall!
+        val groundPlaneZ = maxOf(
+            footZoneWall + 0.62f,
+            torsoEnvelopeZ + 0.56f,
+            standingHeadWall + 0.52f
+        )
 
         var targetPelvisZ = when {
             snap.isStandingOnGround -> groundPlaneZ
             feetOnGround >= 1 && !isCheeringOrJumping ->
-                maxOf(groundPlaneZ - 0.04f, torsoEnvelopeZ + 0.21f) + jumpArcZ
+                maxOf(groundPlaneZ - 0.04f, torsoEnvelopeZ + 0.24f) + jumpArcZ
             else ->
-                maxOf(pelvisWall + 0.21f, torsoEnvelopeZ + 0.19f) + hipSag + jumpArcZ
+                maxOf(pelvisWall + 0.24f, torsoEnvelopeZ + 0.21f) + hipSag + jumpArcZ
         }
         var targetChestZ = when {
             snap.isStandingOnGround -> groundPlaneZ
             feetOnGround >= 1 && !isCheeringOrJumping ->
-                maxOf(groundPlaneZ - 0.05f, torsoEnvelopeZ + 0.19f) + jumpArcZ
+                maxOf(groundPlaneZ - 0.05f, torsoEnvelopeZ + 0.22f) + jumpArcZ
             else ->
-                maxOf(chestWall + 0.19f, torsoEnvelopeZ + 0.18f) + chestSag + jumpArcZ
+                maxOf(chestWall + 0.22f, torsoEnvelopeZ + 0.20f) + chestSag + jumpArcZ
         }
 
         // Strict anatomical spine lean cap (~10° max forward/backward Z tilt) so torso never bends like a banana!
@@ -1877,7 +2220,11 @@ class ClimbingGLRenderer(
         val rawSmoothedChestZ = smoothChestZ?.takeIf { kotlin.math.abs(it - targetChestZ) < 1.2f }
             ?.let { it + (targetChestZ - it) * torsoZAlpha } ?: targetChestZ
         // Hard minimum rock floor even mid-transition so the torso can NEVER clip into a sudden bulge
-        val minTorsoZ = if (snap.isStandingOnGround) groundPlaneZ - 0.05f else torsoEnvelopeZ + 0.16f + jumpArcZ
+        val minTorsoZ = if (snap.isStandingOnGround) {
+            maxOf(groundPlaneZ - 0.02f, torsoEnvelopeZ + 0.42f)
+        } else {
+            torsoEnvelopeZ + 0.19f + jumpArcZ
+        }
         val pelvisZ = maxOf(rawSmoothedPelvisZ, minTorsoZ)
         val chestZ = maxOf(rawSmoothedChestZ, minTorsoZ).coerceIn(pelvisZ - maxLeanZ, pelvisZ + maxLeanZ)
         smoothPelvisZ = pelvisZ
@@ -1894,17 +2241,17 @@ class ClimbingGLRenderer(
         val neckBase3 = chest3 + spineDir * (0.040f * hs)
         val headOffset = 0.098f * headMult + 0.040f * hs
         val rawHead3 = neckBase3 + spineDir * headOffset
+        val headEnvZ = maxOf(
+            wallZ(rawHead3.x, rawHead3.y),
+            wallZ(rawHead3.x - 0.14f, rawHead3.y),
+            wallZ(rawHead3.x + 0.14f, rawHead3.y),
+            wallZ(rawHead3.x, rawHead3.y + 0.14f)
+        )
         val head3 = if (snap.isStandingOnGround) {
-            Vec3(rawHead3.x, rawHead3.y, groundPlaneZ)
+            Vec3(rawHead3.x, rawHead3.y, maxOf(groundPlaneZ, headEnvZ + 0.36f))
         } else {
-            val headEnvZ = maxOf(
-                wallZ(rawHead3.x, rawHead3.y),
-                wallZ(rawHead3.x - 0.12f, rawHead3.y),
-                wallZ(rawHead3.x + 0.12f, rawHead3.y),
-                wallZ(rawHead3.x, rawHead3.y + 0.12f)
-            )
-            val headMinZ = maxOf(chest3.z - 0.04f, headEnvZ + 0.16f + jumpArcZ)
-            Vec3(rawHead3.x, rawHead3.y, headMinZ.coerceAtMost(maxOf(chest3.z + 0.22f, headEnvZ + 0.16f + jumpArcZ)))
+            val headMinZ = maxOf(chest3.z - 0.04f, headEnvZ + 0.19f + jumpArcZ)
+            Vec3(rawHead3.x, rawHead3.y, headMinZ.coerceAtMost(maxOf(chest3.z + 0.22f, headEnvZ + 0.19f + jumpArcZ)))
         }
         val spineTiltZDeg = (-Math.toDegrees(kotlin.math.atan2(spineDir.x.toDouble(), spineDir.y.coerceAtLeast(0.15f).toDouble()))).toFloat().coerceIn(-20f, 20f)
         val spineTiltRad = Math.toRadians(spineTiltZDeg.toDouble()).toFloat()
@@ -2450,20 +2797,47 @@ class ClimbingGLRenderer(
         su.bindNoTex()
     }
 
-    private fun renderParticles(su: SolidUniforms, field: RockSurfaceField, snap: PhysicsSnapshot) {
+    private fun renderParticles(
+        su: SolidUniforms,
+        field: RockSurfaceField,
+        snap: PhysicsSnapshot,
+        nature: CragNatureProfile
+    ) {
         val count = snap.particles.size.coerceAtMost(28)
+        val rockBase = nature.groundTint
+        // Subtle dusty limestone/sandstone rock color for natural translucent smoke wisps
+        val dustR = (rockBase.first * 0.45f + 0.34f).coerceIn(0.45f, 0.84f)
+        val dustG = (rockBase.second * 0.45f + 0.32f).coerceIn(0.42f, 0.82f)
+        val dustB = (rockBase.third * 0.45f + 0.28f).coerceIn(0.38f, 0.78f)
         for (i in 0 until count) {
             val p = snap.particles[i]
-            val alpha = (p.life / p.maxLife).coerceIn(0f, 1f)
-            GLES30.glUniform1f(su.uAlpha, alpha * if (p.kind == ParticleKind.CHALK) 0.48f else 0.90f)
-            val pz = wallSurfaceZ(field, snap.environmentTheme, p.position.x, p.position.y) + 0.18f
+            val lifeFrac = (p.life / p.maxLife).coerceIn(0f, 1f)
+            val ageFrac = 1f - lifeFrac
+            val pz = wallSurfaceZ(field, snap.environmentTheme, p.position.x, p.position.y) + 0.12f + ageFrac * 0.06f
             val pos = Vec3(p.position.x, p.position.y, pz)
             when (p.kind) {
-                ParticleKind.CHALK -> drawPuff(su, pos, p.radius * 1.15f, 0.94f, 0.93f, 0.90f)
-                ParticleKind.PEBBLE -> drawPuff(su, pos, p.radius * 0.7f, 0.34f, 0.31f, 0.28f)
-                ParticleKind.SPARK -> drawPuff(su, pos, p.radius * 0.85f, 0.96f, 0.78f, 0.34f)
+                ParticleKind.CHALK -> {
+                    su.setMaterialMode(6f)
+                    val expand = 0.85f + ageFrac * 1.45f
+                    val smokeAlpha = lifeFrac * lifeFrac * 0.28f
+                    GLES30.glUniform1f(su.uAlpha, smokeAlpha)
+                    val rWisp = p.radius * expand
+                    drawPuff(su, pos, rWisp, dustR, dustG, dustB)
+                    drawPuff(su, pos + Vec3(rWisp * 0.38f, rWisp * 0.25f, 0.015f), rWisp * 0.82f, dustR * 0.96f, dustG * 0.96f, dustB * 0.95f)
+                }
+                ParticleKind.PEBBLE -> {
+                    su.setMaterialMode(0f)
+                    GLES30.glUniform1f(su.uAlpha, lifeFrac * 0.88f)
+                    drawPuff(su, pos, p.radius * 0.58f, dustR * 0.55f, dustG * 0.52f, dustB * 0.48f)
+                }
+                ParticleKind.SPARK -> {
+                    su.setMaterialMode(6f)
+                    GLES30.glUniform1f(su.uAlpha, lifeFrac * 0.42f)
+                    drawPuff(su, pos, p.radius * 0.72f, 0.96f, 0.84f, 0.52f)
+                }
             }
         }
+        su.setMaterialMode(0f)
     }
 
     private fun wallSurfaceZ(field: RockSurfaceField, theme: EnvironmentTheme, x: Float, y: Float): Float =
@@ -2583,7 +2957,7 @@ class ClimbingGLRenderer(
         mesh.draw()
     }
 
-    private fun getOrLoadRockPhotoTexture(resId: Int, maxDim: Int = 512): Int {
+    private fun getOrLoadRockPhotoTexture(resId: Int, maxDim: Int = 1024): Int {
         rockPhotoTexIds[resId]?.let { return it }
         val boundsOpts = BitmapFactory.Options().apply {
             inScaled = false
